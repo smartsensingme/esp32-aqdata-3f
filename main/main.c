@@ -3,6 +3,7 @@
 #include "app_fir.h"
 #include "app_offsets.h"
 #include "app_polarity.h"
+#include "driver/gpio.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
 #include "esp_adc/adc_continuous.h"
@@ -321,6 +322,64 @@ static void init_adc_continuous(void) {
   ESP_LOGI(TAG, "ADC driver initialized on Core %d", xPortGetCoreID());
 }
 
+/* External calibration LED is active-low (GPIO48 sinks current). */
+#define OFFSET_LED_ON_LEVEL 0
+#define OFFSET_LED_OFF_LEVEL 1
+
+/* Startup-only user handshake. ADC remains stopped and the owning task has
+ * already written neutral to every DAC channel. Each new level must remain
+ * stable for one second; bounce restarts that interval. No catch-up polling. */
+static esp_err_t wait_offset_adjustment(void) {
+  const gpio_config_t led = {
+      .pin_bit_mask = 1ULL << 48,
+      .mode = GPIO_MODE_OUTPUT,
+      .intr_type = GPIO_INTR_DISABLE,
+  };
+  esp_err_t result = gpio_config(&led);
+  if (result != ESP_OK)
+    return result;
+
+  ESP_LOGW(TAG,
+           "DAC neutral: release GPIO%d, adjust offsets, then press again; "
+           "hold each level for at least 1 s",
+           CONFIG_APP_OFFSET_CAL_GPIO);
+  const TickType_t stable_ticks = pdMS_TO_TICKS(1000);
+  const TickType_t blink_ticks = pdMS_TO_TICKS(250);
+  TickType_t changed = xTaskGetTickCount();
+  TickType_t blink = changed;
+  int previous = gpio_get_level(CONFIG_APP_OFFSET_CAL_GPIO);
+  int expected = 1;
+  int led_level = OFFSET_LED_ON_LEVEL;
+  result = gpio_set_level(GPIO_NUM_48, led_level);
+  if (result != ESP_OK)
+    return result;
+
+  while (true) {
+    vTaskDelay(pdMS_TO_TICKS(20));
+    const TickType_t now = xTaskGetTickCount();
+    const int level = gpio_get_level(CONFIG_APP_OFFSET_CAL_GPIO);
+    if (level != previous) {
+      previous = level;
+      changed = now;
+    }
+    if (level == expected && (TickType_t)(now - changed) >= stable_ticks) {
+      if (expected == 0)
+        return gpio_set_level(GPIO_NUM_48, OFFSET_LED_ON_LEVEL);
+      expected = 0;
+      changed = now;
+      ESP_LOGW(TAG,
+               "GPIO released: adjust offsets; press again to capture R/S/T");
+    }
+    if ((TickType_t)(now - blink) >= blink_ticks) {
+      blink = now;
+      led_level = !led_level;
+      result = gpio_set_level(GPIO_NUM_48, led_level);
+      if (result != ESP_OK)
+        return result;
+    }
+  }
+}
+
 /* Startup calibration preserves DMA/LUT/FOH/FIR and neutral SPI writes.
  * Discarded controller actions are not calculated. Settling is split into
  * one-second acquisition blocks with ADC stopped before an Idle opportunity;
@@ -515,12 +574,15 @@ static void IRAM_ATTR control_loop_task(void *arg) {
   ESP_ERROR_CHECK(mcp4922_write_channels(&dac_ctx, val));
 
   if (app_offsets_calibration_requested()) {
-    const esp_err_t calibration = calibrate_offsets_dma();
+    esp_err_t calibration = wait_offset_adjustment();
+    if (calibration == ESP_OK)
+      calibration = calibrate_offsets_dma();
     if (calibration != ESP_OK) {
       ESP_LOGE(TAG, "DMA calibration failed: %s; control stopped",
                esp_err_to_name(calibration));
       vTaskSuspend(NULL);
     }
+    ESP_ERROR_CHECK(gpio_set_level(GPIO_NUM_48, OFFSET_LED_OFF_LEVEL));
   }
 
   // Phase Skew Compensation variables (First-Order Hold)

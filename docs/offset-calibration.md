@@ -1,10 +1,20 @@
 # Calibração de offsets das três fases
 
 Com montagem completa, fontes ligadas e corrente primária nula, conecte GPIO7
-ao GND e resete com `CALIB_IS_ON=0`. Aguarde `Calibration saved R/S/T` e solte
-a GPIO antes do próximo reset com corrente. `TEST_IS_ON` não impede calibração.
-Os DACs permanecem no neutro nominal 2048. Sem registro válido, o padrão é
-1,65 V para cada fase. A calibração não determina polaridade.
+ao GND e resete com `CALIB_IS_ON=0`. O DAC fica no neutro nominal 2048 e o
+LED de GPIO48 pisca (250 ms por nível) indefinidamente. Solte o botão, levando
+GPIO7 a 3,3 V, e ajuste os offsets. Após terminar, pressione novamente para GND.
+Cada nível deve permanecer estável por pelo menos 1 s; oscilações reiniciam essa
+contagem. Durante toda a espera o ADC está parado e o DAC permanece neutro.
+O segundo acionamento deixa o LED aceso durante a medição das três fases e a
+gravação em NVS. Após sucesso, o LED apaga e a malha inicia. Em falha, o LED
+permanece aceso e o controle não inicia. Solte o botão antes do próximo reset
+para reutilizar os offsets salvos. A solicitação continua sendo somente no boot.
+GPIO48 é uma saída digital ativa em nível baixo para LED convencional
+(0 acende, 1 apaga); não envia
+protocolo de LED RGB endereçável. `TEST_IS_ON` não impede calibração.
+Sem registro válido, o padrão é 1,65 V para cada fase. A calibração não determina
+polaridade.
 
 O proprietário do ADC no Core 1 usa a mesma LUT calibrada, DMA, alinhamento FOH,
 FIR e escritas SPI no neutro da operação. Os controladores são ignorados,

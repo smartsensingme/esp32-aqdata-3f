@@ -18,7 +18,10 @@ config APP_OFFSET_CAL_GPIO
     default 7
     help
         Input with internal pull-up, sampled only during startup. Connect to
-        ground during reset to measure and persist all three ADC offsets.
+        ground during reset to request calibration. GPIO48 blinks while waiting
+        for release and a second press, each stable for at least one second.
+        GPIO48 is an active-low digital LED output (low on, high off). The LED stays on during
+        measurement/persistence and turns off on success.
         All three phases must have zero physical error. The DAC stays at midpoint
         until calibration and NVS commit finish. Release before the next reset
         to reuse the stored record. Choose an unused, board-accessible GPIO;
