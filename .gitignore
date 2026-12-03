@@ -7,6 +7,7 @@
 /dependencies.lock
 /.continue/
 /.vscode/
+/.cache/
 sdkconfig.old
 .DS_Store
 deploy.sh
