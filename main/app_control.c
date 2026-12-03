@@ -45,7 +45,7 @@ void app_control_init_with_limit(float limit) {
   enum { RESONATOR_COUNT = sizeof(orders) / sizeof(orders[0]) };
   esp_pr_resonator_config_t branches[RESONATOR_COUNT];
   ESP_ERROR_CHECK(esp_pr_make_harmonics(branches, RESONATOR_COUNT, 60.0f,
-                                        orders, gains, damping));
+                                        orders, gains, damping, NULL));
   const esp_pr_config_t config = {
       .sample_rate_hz = 14400.0f,
       .kp = APP_CONTROL_KP,

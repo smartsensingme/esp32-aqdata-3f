@@ -111,7 +111,9 @@ int main(void) {
   assert(fabsf(controller.pr.branches[0].p -
                (controller.pr.diagnostics.resonant_output[0] +
                 0.5f * correction)) < 1e-6f);
-  assert(fabsf(controller.pr.branches[0].q - model.branches[0].qp * 2) < 1e-6f);
+  assert(fabsf(controller.pr.branches[0].q -
+               model.branches[0].g * (2.0f + model.branches[0].k1) * 2.0f) <
+         1e-6f);
 
   app_control_init_with_limit(2);
   for (unsigned i = 0; i < 10 * 14400; ++i) {
