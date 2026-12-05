@@ -4,3 +4,6 @@
 [submodule "components/esp_anti_windup"]
 	path = components/esp_anti_windup
 	url = https://github.com/smartsensingme/esp_anti_windup.git
+[submodule "components/esp_fir"]
+	path = components/esp_fir
+	url = https://github.com/smartsensingme/esp_fir.git
