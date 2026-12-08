@@ -38,8 +38,6 @@ static void dc_plant(float target) {
   assert(pr_fase_r.integral.config.kd == 0);
   assert(pr_fase_r.integral.config.output_max == 2.0f);
   assert(pr_fase_r.pr.model->output_max == 2.0f);
-  float other = 1;
-  assert(app_parallel_update(&pr_fase_s, 0, &other) == ESP_OK && other == 0);
 }
 
 static float mixed_plant(float kr) {

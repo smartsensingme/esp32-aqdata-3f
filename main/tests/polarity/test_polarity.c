@@ -33,7 +33,7 @@ esp_err_t mcp4922_write_channels(mcp4922_context_t *dac,
                                  const uint16_t *values) {
   (void)dac;
   ++writes;
-  assert(values[1] == 2048 && values[2] == 2048 && values[3] == 2048);
+  assert(values[1] == 2048);
   assert(values[0] == 2048 || values[0] == 2080);
   if (values[0] == 2080) {
     ++pulses;

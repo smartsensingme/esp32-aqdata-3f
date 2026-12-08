@@ -60,8 +60,7 @@ void app_polarity_run(mcp4922_context_t *dac, const float *lut, unsigned step) {
     return;
   }
 
-  uint16_t values[4] = {DAC_NEUTRAL_CODE, DAC_NEUTRAL_CODE, DAC_NEUTRAL_CODE,
-                        DAC_NEUTRAL_CODE};
+  uint16_t values[2] = {DAC_NEUTRAL_CODE, DAC_NEUTRAL_CODE};
   adc_oneshot_unit_handle_t adc = NULL;
   const adc_oneshot_unit_init_cfg_t unit = {.unit_id = ADC_UNIT_1};
   const adc_oneshot_chan_cfg_t channel = {.atten = ADC_ATTEN_DB_12,

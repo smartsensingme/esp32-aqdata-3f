@@ -1,6 +1,5 @@
 #include "app_control.h"
 #include "app_diagnostics.h"
-#include "app_fir.h"
 #include "app_offsets.h"
 #include "app_polarity.h"
 #include "driver/gpio.h"
@@ -22,12 +21,10 @@
 
 static const char *TAG = "main";
 
-#define NUM_CHIPS 2
+#define NUM_CHIPS 1
 
-// ADC Channels (using ADC1 on ESP32-S3: GPIO4, GPIO5, GPIO6)
+// ADC Channel (using ADC1 on ESP32-S3: GPIO4, single phase R)
 #define ADC_CHAN_R ADC_CHANNEL_3
-#define ADC_CHAN_S ADC_CHANNEL_4
-#define ADC_CHAN_T ADC_CHANNEL_5
 
 static mcp4922_context_t dac_ctx;
 
@@ -42,14 +39,13 @@ static bool do_calibration = false;
 // loop
 static float adc_cali_lut[4096];
 // Initialized once before starting DMA; read only by the control task.
-static float phase_offsets[3];
-static float inverse_fir_dc_gain;
+static float phase_offset_r;
 // Calibration owner and ADC ISR are both on Core 1.
 static volatile bool offset_dma_active, offset_dma_overflow;
 
-// 14.4 kHz per phase gives exactly 240 samples per 60 Hz cycle. With the
-// R/S/T pattern, the ADC must perform 43.2 k conversions per second.
-#define ADC_CONVERSIONS_PER_FRAME 3U
+// 14.4 kHz for the single channel (phase R) gives exactly 240 samples per
+// 60 Hz cycle (1 conversion per frame).
+#define ADC_CONVERSIONS_PER_FRAME 1U
 #define ADC_TARGET_FRAME_FREQ_HZ ((float)APP_CONTROL_FRAME_RATE_HZ)
 #define ADC_TARGET_CONVERSION_FREQ_HZ                                          \
   ((uint32_t)(ADC_TARGET_FRAME_FREQ_HZ * ADC_CONVERSIONS_PER_FRAME))
@@ -76,8 +72,6 @@ _Static_assert(CALIB_DAC_STEP_CODES > 0 &&
 
 #if TEST_IS_ON
 #define TEST_SINE_POINTS 240U
-#define TEST_PHASE_S_OFFSET 160U // -120 degrees
-#define TEST_PHASE_T_OFFSET 80U  // +120 degrees
 
 static uint16_t test_sine_lut[TEST_SINE_POINTS];
 
@@ -148,8 +142,8 @@ static bool adc_get_configured_conversion_freq(float *out_freq_hz) {
 /**
  * @brief Apply the ADC controller registers for the selected target rate.
  *
- * APB = 80 MHz, CLKM = 22 + 4/27 + 1 = 625/27, timer_target = 40:
- * 80 MHz / (625/27) / (2 * 40) = 43.2 kHz.
+ * APB = 80 MHz, CLKM = 22 + 4/27 + 1 = 625/27, timer_target = 120:
+ * 80 MHz / (625/27) / (2 * 120) = 14.4 kHz.
  *
  * This must run after adc_continuous_start(), because that ESP-IDF call
  * programs the controller registers from its high-level configuration.
@@ -159,7 +153,7 @@ static void adc_apply_target_frame_rate(void) {
   APB_SARADC.apb_adc_clkm_conf.clkm_div_num = 22;
   APB_SARADC.apb_adc_clkm_conf.clkm_div_b = 27;
   APB_SARADC.apb_adc_clkm_conf.clkm_div_a = 4;
-  APB_SARADC.ctrl2.timer_target = 40;
+  APB_SARADC.ctrl2.timer_target = 120;
 }
 
 // ADC_ATTEN_DB_0 (0 dB):
@@ -204,10 +198,9 @@ static bool IRAM_ATTR adc_on_conv_done(adc_continuous_handle_t handle,
   BaseType_t high_task_awoken = pdFALSE;
   if (!offset_dma_active)
     app_diagnostics_frame_generated();
-  // Sempre que o hardware fecha 1 Frame de 3 leituras, ele dispara
-  // automaticamente a interrupção adc_on_conv_done. Como 43.200 / 3 = 14.400,
-  // essa interrupção é chamada cravada a 14.4 kHz. O único trabalho dela é dar
-  // um "cutucão" (Notify) na sua Task de controle.
+  // Sempre que o hardware fecha 1 Frame de 1 leitura (fase R), ele dispara
+  // automaticamente a interrupção adc_on_conv_done cravada a 14.4 kHz.
+  // O único trabalho dela é dar um "cutucão" (Notify) na sua Task de controle.
   vTaskNotifyGiveFromISR(control_task_handle, &high_task_awoken);
   return (high_task_awoken == pdTRUE);
 }
@@ -270,42 +263,31 @@ static bool init_adc_calibration(adc_unit_t unit, adc_atten_t atten,
  * allocates its interrupt during adc_continuous_new_handle(), not start(). */
 static void init_adc_continuous(void) {
   // Configure ADC1 Continuous Mode (DMA)
-  // Define a configuração inicial de 43.200 Hz e o tamanho de um
-  // "Frame" (quadro) é de 3 conversões. Com isso, o hardware do ADC fica
-  // rodando sozinho em background. Ele lê R, depois S, depois T. Quando ele
-  // junta essas 3 leituras, ele fecha 1 Frame.
+  // Define a configuração inicial de 14.400 Hz e o tamanho de um
+  // "Frame" (quadro) é de 1 conversão (fase R).
   adc_continuous_handle_cfg_t adc_config = {
-      // Multiplo exato do frame de 12 bytes: 240/12=20 frames de folga.
-      .max_store_buf_size = 240,
-      .conv_frame_size = 3 * SOC_ADC_DIGI_RESULT_BYTES, // 1 frame = 3 channels
+      // Multiplo exato do frame de 4 bytes: 80/4=20 frames de folga.
+      .max_store_buf_size = 80,
+      .conv_frame_size = ADC_CONVERSIONS_PER_FRAME *
+                         SOC_ADC_DIGI_RESULT_BYTES, // 1 frame = 1 channel
   };
   ESP_ERROR_CHECK(adc_continuous_new_handle(&adc_config, &adc_handle));
 
   adc_continuous_config_t dig_cfg = {
-      // Initial value required by the high-level driver. The exact 43.2 kHz
+      // Initial value required by the high-level driver. The exact 14.4 kHz
       // setting is applied from the ADC registers after the controller starts.
       .sample_freq_hz = ADC_TARGET_CONVERSION_FREQ_HZ,
       .conv_mode = ADC_CONV_SINGLE_UNIT_1,
   };
 
-  adc_digi_pattern_config_t adc_pattern[3] = {0};
-  // Define a configuração de cada canal do ADC
+  adc_digi_pattern_config_t adc_pattern[1] = {0};
+  // Define a configuração do canal do ADC (fase R)
   adc_pattern[0].atten = ADC_ATTENUATION; // Faixa de tensão de entrada
   adc_pattern[0].channel = ADC_CHAN_R;    // Canal conectado ao ADC
-  adc_pattern[0].unit = ADC_UNIT_1;       // ADC1 (pode ser 0 ou 1)
+  adc_pattern[0].unit = ADC_UNIT_1;       // ADC1
   adc_pattern[0].bit_width = SOC_ADC_DIGI_MAX_BITWIDTH; // Resolução: 12 bits
 
-  adc_pattern[1].atten = ADC_ATTENUATION;
-  adc_pattern[1].channel = ADC_CHAN_S;
-  adc_pattern[1].unit = ADC_UNIT_1;
-  adc_pattern[1].bit_width = SOC_ADC_DIGI_MAX_BITWIDTH;
-
-  adc_pattern[2].atten = ADC_ATTENUATION;
-  adc_pattern[2].channel = ADC_CHAN_T;
-  adc_pattern[2].unit = ADC_UNIT_1;
-  adc_pattern[2].bit_width = SOC_ADC_DIGI_MAX_BITWIDTH;
-
-  dig_cfg.pattern_num = 3;
+  dig_cfg.pattern_num = 1;
   dig_cfg.adc_pattern = adc_pattern;
   ESP_ERROR_CHECK(adc_continuous_config(adc_handle, &dig_cfg));
 
@@ -368,7 +350,7 @@ static esp_err_t wait_offset_adjustment(void) {
       expected = 0;
       changed = now;
       ESP_LOGW(TAG,
-               "GPIO released: adjust offsets; press again to capture R/S/T");
+               "GPIO released: adjust offset; press again to capture R");
     }
     if ((TickType_t)(now - blink) >= blink_ticks) {
       blink = now;
@@ -380,22 +362,19 @@ static esp_err_t wait_offset_adjustment(void) {
   }
 }
 
-/* Startup calibration preserves DMA/LUT/FOH/FIR and neutral SPI writes.
+/* Startup calibration preserves DMA/LUT and neutral SPI writes.
  * Discarded controller actions are not calculated. Settling is split into
  * one-second acquisition blocks with ADC stopped before an Idle opportunity;
  * the final 100 ms capture is contiguous. No NVS writes with ADC running. */
 static esp_err_t calibrate_offsets_dma(void) {
-  float (*samples)[APP_OFFSET_SAMPLE_COUNT] =
-      heap_caps_malloc(6 * APP_OFFSET_SAMPLE_COUNT * sizeof(float),
+  float *raw_samples =
+      heap_caps_malloc(APP_OFFSET_SAMPLE_COUNT * sizeof(float),
                        MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!samples)
+  if (!raw_samples)
     return ESP_ERR_NO_MEM;
-  float (*raw_samples)[APP_OFFSET_SAMPLE_COUNT] = samples + 3;
-  uint16_t neutral[4] = {DAC_NEUTRAL_CODE, DAC_NEUTRAL_CODE, DAC_NEUTRAL_CODE,
-                         DAC_NEUTRAL_CODE};
+  uint16_t neutral[NUM_CHIPS * 2] = {DAC_NEUTRAL_CODE, DAC_NEUTRAL_CODE};
   const unsigned discard_frames =
       144000U; // 10 s at operating workload before zero capture
-  float previous_r = 0, previous_t = 0;
   bool dac_failed = false;
   bool adc_running = false;
   const char *failure = "none";
@@ -403,13 +382,12 @@ static esp_err_t calibrate_offsets_dma(void) {
   offset_dma_overflow = false;
   offset_dma_active = true;
   ESP_LOGW(TAG,
-           "Calibrating offsets: 10 x 1 s settling blocks + 100 ms contiguous "
-           "capture; ADC/FIR/SPI active, controllers bypassed; mask=%u",
-           7U);
+           "Calibrating offset: 10 x 1 s settling blocks + 100 ms contiguous "
+           "capture; ADC/SPI active, controller bypassed; channel=R");
   esp_err_t result = adc_continuous_start(adc_handle);
   if (result != ESP_OK) {
     offset_dma_active = false;
-    free(samples);
+    free(raw_samples);
     return result;
   }
   adc_running = true;
@@ -426,7 +404,7 @@ static esp_err_t calibrate_offsets_dma(void) {
       result = ESP_ERR_INVALID_RESPONSE;
       break;
     }
-    uint8_t buffer[12];
+    uint8_t buffer[ADC_CONVERSIONS_PER_FRAME * SOC_ADC_DIGI_RESULT_BYTES];
     uint32_t collected = 0;
     while (collected < sizeof(buffer)) {
       uint32_t got = 0;
@@ -441,51 +419,22 @@ static esp_err_t calibrate_offsets_dma(void) {
     }
     if (result != ESP_OK)
       break;
-    float volts[3] = {0};
-    unsigned seen = 0;
-    for (unsigned i = 0; i < sizeof(buffer); i += SOC_ADC_DIGI_RESULT_BYTES) {
-      const adc_digi_output_data_t *sample =
-          (const adc_digi_output_data_t *)&buffer[i];
-      const unsigned ch = sample->type2.channel;
-      const unsigned raw = sample->type2.data;
-      if (ch < ADC_CHAN_R || ch > ADC_CHAN_T ||
-          (seen & (1U << (ch - ADC_CHAN_R)))) {
-        failure = "unexpected/duplicate ADC channel";
-        result = ESP_ERR_INVALID_RESPONSE;
-        break;
-      }
-      const unsigned phase = ch - ADC_CHAN_R;
-      seen |= 1U << phase;
-      volts[phase] = adc_cali_lut[raw];
-      if (raw == 0 || raw == 4095) {
-        failure = "ADC at rail (one or more phases)";
-        result = ESP_ERR_INVALID_RESPONSE;
-        break;
-      }
-    }
-    if (result != ESP_OK || seen != 7) {
-      if (result == ESP_OK)
-        failure = "missing ADC channel";
+    const adc_digi_output_data_t *sample =
+        (const adc_digi_output_data_t *)buffer;
+    const unsigned ch = sample->type2.channel;
+    const unsigned raw = sample->type2.data;
+    if (ch != ADC_CHAN_R) {
+      failure = "unexpected ADC channel";
       result = ESP_ERR_INVALID_RESPONSE;
       break;
     }
-
-    const float r = volts[0] - phase_offsets[0],
-                s = volts[1] - phase_offsets[1],
-                t = volts[2] - phase_offsets[2];
-    const float aligned[3] = {r + (r - previous_r) / 3.0f, s,
-                              t - (t - previous_t) / 3.0f};
-    previous_r = r;
-    previous_t = t;
-    esp_fir_t *firs[3] = {&fir_fase_r, &fir_fase_s, &fir_fase_t};
-    for (unsigned phase = 0; phase < 3; ++phase) {
-      const float filtered =
-          esp_fir_process_symmetric(firs[phase], aligned[phase]);
-      if (frame >= discard_frames) {
-        samples[phase][frame - discard_frames] =
-            phase_offsets[phase] + filtered * inverse_fir_dc_gain;
-        raw_samples[phase][frame - discard_frames] = volts[phase];
-      }
+    if (raw == 0 || raw == 4095) {
+      failure = "ADC at rail (phase R)";
+      result = ESP_ERR_INVALID_RESPONSE;
+      break;
+    }
+    if (frame >= discard_frames) {
+      raw_samples[frame - discard_frames] = adc_cali_lut[raw];
     }
     // Preserve analog SPI activity, without calculating unused PR/PID actions.
     result = mcp4922_ll_write_channels(&dac_ctx, neutral);
@@ -542,14 +491,12 @@ static esp_err_t calibrate_offsets_dma(void) {
     ESP_LOGI(TAG, "Offset capture completed; max_pending=%u; ADC stopped",
              max_pending);
   if (result == ESP_OK)
-    result =
-        app_offsets_commit_calibration(raw_samples, samples, phase_offsets);
-  free(samples);
+    result = app_offsets_commit_calibration(raw_samples, &phase_offset_r);
+  free(raw_samples);
   if (dac_failed)
     ESP_LOGE(TAG, "Calibration DAC fault; context retained, reset required");
   if (result == ESP_OK) {
     app_control_init();
-    app_fir_init();
   }
   return result;
 }
@@ -585,12 +532,8 @@ static void IRAM_ATTR control_loop_task(void *arg) {
     ESP_ERROR_CHECK(gpio_set_level(GPIO_NUM_48, OFFSET_LED_OFF_LEVEL));
   }
 
-  // Phase Skew Compensation variables (First-Order Hold)
-  static float prev_err_r = 0.0f;
-  static float prev_err_t = 0.0f;
-
 #if TEST_IS_ON
-  uint16_t test_val[NUM_CHIPS * 2] = {0};
+  uint16_t test_val[NUM_CHIPS * 2] = {DAC_NEUTRAL_CODE, DAC_NEUTRAL_CODE};
   uint32_t test_sine_index = 0;
 #endif
 
@@ -624,14 +567,14 @@ static void IRAM_ATTR control_loop_task(void *arg) {
 #endif
     app_diagnostics_cycle_begin(pending_frames);
 
-    // 1. Read one complete ADC frame (3 channels * 4 bytes).
-    uint8_t result_buf[12];
+    // 1. Read one complete ADC frame (1 channel * 4 bytes).
+    uint8_t result_buf[ADC_CONVERSIONS_PER_FRAME * SOC_ADC_DIGI_RESULT_BYTES];
     uint32_t bytes_collected = 0;
     bool read_failed = false;
 
     /*
      * O driver usa um byte ring buffer e pode devolver somente o trecho
-     * contiguo ate o fim do buffer. Nessa situacao um frame de 12 bytes chega
+     * contiguo ate o fim do buffer. Nessa situacao um frame de 4 bytes chega
      * em duas leituras. Nunca avance o controle com um frame parcial.
      */
     while (bytes_collected < sizeof(result_buf)) {
@@ -660,92 +603,41 @@ static void IRAM_ATTR control_loop_task(void *arg) {
 
     app_diagnostics_stage_end(APP_DIAG_ADC);
 
-    int raw_r = 0, raw_s = 0, raw_t = 0;
-
     // Parse the DMA frame (ESP32-S3 uses type2 format)
-    for (uint32_t i = 0; i < sizeof(result_buf);
-         i += SOC_ADC_DIGI_RESULT_BYTES) {
-      adc_digi_output_data_t *p = (adc_digi_output_data_t *)&result_buf[i];
-      int chan = p->type2.channel;
-      int data = p->type2.data;
-
-      if (chan == ADC_CHAN_R)
-        raw_r = data;
-      else if (chan == ADC_CHAN_S)
-        raw_s = data;
-      else if (chan == ADC_CHAN_T)
-        raw_t = data;
+    const adc_digi_output_data_t *p =
+        (const adc_digi_output_data_t *)result_buf;
+    if (p->type2.channel != ADC_CHAN_R) {
+      app_diagnostics_event(APP_DIAG_READ_ERRORS);
+      app_diagnostics_cycle_end(false);
+      continue;
     }
 
     // Protect against out-of-bounds just in case
-    raw_r &= 0x0FFF;
-    raw_s &= 0x0FFF;
-    raw_t &= 0x0FFF;
+    const int raw_r = p->type2.data & 0x0FFF;
 
-    // 2 & 3. Conditioning (FPU Single Precision) - Physical Error in Volts
-    // Use the pre-computed Calibration LUT to bypass slow mutexes
-    // A conversão de RAW para tensão já foi feita na inicialização do ADC.
-    // Agora só precisamos usar o valor convertido para indexar a tabela.
-    float err_r = adc_cali_lut[raw_r] - phase_offsets[0];
-    float err_s = adc_cali_lut[raw_s] - phase_offsets[1];
-    float err_t = adc_cali_lut[raw_t] - phase_offsets[2];
+    // 2. Conditioning (FPU Single Precision) - Physical Error in Volts
+    // Use the pre-computed Calibration LUT to bypass slow mutexes.
+    // Sem filtragem FIR: o erro bruto da fase R alimenta diretamente o
+    // controlador.
+    const float adc_volt_r = adc_cali_lut[raw_r];
+    const float err_r = adc_volt_r - phase_offset_r;
 
-    // --- Phase Skew Compensation via First-Order Hold ---
-    // A fase S (do meio) é a nossa referência de tempo.
-    // A fase R foi lida antes da S, então extrapolamos 1 dt para o FUTURO (+).
-    // A fase T foi lida depois da S, então interpolamos 1 dt para o PASSADO
-    // (-). Nota: O compilador otimiza (1.0f / 3.0f) para uma constante na
-    // compilação.
-    float err_r_aligned = err_r + (err_r - prev_err_r) * (1.0f / 3.0f);
-    float err_s_aligned = err_s;
-    float err_t_aligned = err_t - (err_t - prev_err_t) * (1.0f / 3.0f);
-
-    // Salva os valores reais atuais para a próxima iteração
-    prev_err_r = err_r;
-    prev_err_t = err_t;
-
-    // 4. FIR: filtra os sinais ja alinhados no instante da fase S.
-    float err_r_filtered =
-        esp_fir_process_symmetric(&fir_fase_r, err_r_aligned);
-    float err_s_filtered =
-        esp_fir_process_symmetric(&fir_fase_s, err_s_aligned);
-    float err_t_filtered =
-        esp_fir_process_symmetric(&fir_fase_t, err_t_aligned);
-
-    // 5. esp_pr: estados independentes por fase, saturacao e anti-windup.
+    // 3. esp_pr: controlador da fase R, saturacao e anti-windup.
     // app_control_process_phase chama esp_anti_windup_update e trata falhas
     // numericas.
-    float control_action_r =
-        app_control_process_phase(&pr_fase_r, err_r_filtered);
-    float control_action_s =
-        app_control_process_phase(&pr_fase_s, err_s_filtered);
-    float control_action_t =
-        app_control_process_phase(&pr_fase_t, err_t_filtered);
+    const float control_action_r =
+        app_control_process_phase(&pr_fase_r, err_r);
 
-    // 6. Map [-6 V, +6 V] to the unsigned 12-bit DAC range.
+    // 4. Map [-6 V, +6 V] to the unsigned 12-bit DAC range (phase R on ch 0).
     val[0] = app_control_voltage_to_dac(control_action_r);
-    val[1] = app_control_voltage_to_dac(control_action_s);
-    val[2] = app_control_voltage_to_dac(control_action_t);
-    val[3] = DAC_NEUTRAL_CODE;
+    val[1] = DAC_NEUTRAL_CODE;
 
     app_diagnostics_stage_end(APP_DIAG_COMPUTE);
 
-    // 7. Write either the controller outputs or the three-phase test signal.
+    // 5. Write either the controller output or the single-phase test signal.
 #if TEST_IS_ON
-    uint32_t test_s_index = test_sine_index + TEST_PHASE_S_OFFSET;
-    if (test_s_index >= TEST_SINE_POINTS) {
-      test_s_index -= TEST_SINE_POINTS;
-    }
-
-    uint32_t test_t_index = test_sine_index + TEST_PHASE_T_OFFSET;
-    if (test_t_index >= TEST_SINE_POINTS) {
-      test_t_index -= TEST_SINE_POINTS;
-    }
-
     test_val[0] = test_sine_lut[test_sine_index];
-    test_val[1] = test_sine_lut[test_s_index];
-    test_val[2] = test_sine_lut[test_t_index];
-    test_val[3] = DAC_NEUTRAL_CODE;
+    test_val[1] = DAC_NEUTRAL_CODE;
     esp_err_t dac_result = mcp4922_ll_write_channels(&dac_ctx, test_val);
 
     test_sine_index++;
@@ -767,19 +659,13 @@ static void IRAM_ATTR control_loop_task(void *arg) {
     }
     app_diagnostics_stage_end(APP_DIAG_DAC);
 
-    // Telemetry records the codes actually sent to the DAC.
+    // Telemetry records the code actually sent to DAC channel 0 and raw ADC R.
     /* Publish READY atomically; the Core 0 worker polls without a kernel
      * notification from this timing-sensitive path. */
-    const float adc_volts[3] = {adc_cali_lut[raw_r], adc_cali_lut[raw_s],
-                                adc_cali_lut[raw_t]};
-    const float filtered_volts[3] = {
-        phase_offsets[0] + err_r_filtered * inverse_fir_dc_gain,
-        phase_offsets[1] + err_s_filtered * inverse_fir_dc_gain,
-        phase_offsets[2] + err_t_filtered * inverse_fir_dc_gain};
 #if TEST_IS_ON
-    (void)app_control_store_sample(test_val, adc_volts, filtered_volts);
+    (void)app_control_store_sample(test_val[0], &adc_volt_r);
 #else
-    (void)app_control_store_sample(val, adc_volts, filtered_volts);
+    (void)app_control_store_sample(val[0], &adc_volt_r);
 #endif
 
     app_diagnostics_cycle_end(true);
@@ -809,12 +695,11 @@ static void rms_calc_task(void *arg) {
       continue;
     }
 
-    float rms_r = 0.0f, rms_s = 0.0f, rms_t = 0.0f;
+    float rms_r = 0.0f;
     /* A failed read only checks READY, leaving the output/buffer untouched.
      * Sleep one tick (10 ms at 100 Hz), preserving CPU time for Core 0 Idle.
      * Polling adds up to one nominal tick, plus scheduling latency. */
-    while (!app_control_calc_rms_report(&rms_r, &rms_s, &rms_t,
-                                        (report_number + 1) % 6 == 0)) {
+    while (!app_control_calc_rms_report(&rms_r, (report_number + 1) % 6 == 0)) {
       vTaskDelay(1);
     }
 
@@ -825,9 +710,8 @@ static void rms_calc_task(void *arg) {
 void app_main(void) {
   ESP_LOGI(TAG, "Starting Digital Control Loop Architecture (ESP32-S3)");
 
-  // Configure MCP4922
-  gpio_num_t cs_pins[NUM_CHIPS] = {CONFIG_MCP4922_CS1_PIN,
-                                   CONFIG_MCP4922_CS2_PIN};
+  // Configure MCP4922 (single chip)
+  gpio_num_t cs_pins[NUM_CHIPS] = {CONFIG_MCP4922_CS1_PIN};
 
   mcp4922_config_t dac_config = {.host_id = SPI2_HOST,
                                  .mosi_io_num = CONFIG_MCP4922_MOSI_PIN,
@@ -879,22 +763,20 @@ void app_main(void) {
   ESP_LOGI(TAG,
            "Control gains: PR Kp=%.3g Kr60=%.3g Kr120=%.3g Kr180=%.3g "
            "Kr300=%.3g Kr420=%.3g; PID Kp=0 Ki=%.3g Kd=0; "
-           "phases=R/S/T; normal limit=%.3f Vsoft",
+           "phase=R; FIR=off; normal limit=%.3f Vsoft",
            (double)APP_CONTROL_KP, (double)APP_CONTROL_KR60,
            (double)APP_CONTROL_KR120, (double)APP_CONTROL_KR180,
            (double)APP_CONTROL_KR300, (double)APP_CONTROL_KR420,
            (double)APP_CONTROL_KI,
            (double)(CONFIG_APP_CONTROL_LIMIT_MV / 1000.0f));
-  app_fir_init();
-  inverse_fir_dc_gain = 1.0f / app_fir_dc_gain();
 #if TEST_IS_ON
   test_sine_lut_init();
   ESP_LOGW(TAG,
-           "DAC test mode enabled: outputting three-phase 60 Hz sine waves");
+           "DAC test mode enabled: outputting single-phase 60 Hz sine wave");
 #endif
 
   // All flash access and temporary oneshot ownership end before DMA starts.
-  ESP_ERROR_CHECK(app_offsets_init(adc_cali_lut, phase_offsets));
+  ESP_ERROR_CHECK(app_offsets_init(adc_cali_lut, &phase_offset_r));
 
   // Create Tasks
   xTaskCreatePinnedToCore(rms_calc_task, "rms_calc", 8192, NULL, 5, NULL,

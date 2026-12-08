@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Shared provisional gains for R/S/T; validate against the connected plant.
+// Provisional gains for single-phase R; validate against the connected plant.
 #define APP_CONTROL_KP 0.5f
 #define APP_CONTROL_KR60 14.0f
 #define APP_CONTROL_KR120 2.0f
@@ -34,15 +34,12 @@
 
 // State exposed to main.c
 extern app_parallel_t pr_fase_r;
-extern app_parallel_t pr_fase_s;
-extern app_parallel_t pr_fase_t;
 
 /**
- * @brief Inicializa os controladores PR + I (esp_pid) das tres fases.
+ * @brief Inicializa o controlador PR + I (esp_pid) da fase R.
  *
- * PR e I usam toda a faixa, com tracking comum da soma aplicada e zera os
- * estados das fases R, S e T. Deve ser chamada antes de iniciar o laco de
- * controle.
+ * PR e I usam toda a faixa, com tracking comum da soma aplicada e zera o
+ * estado da fase R. Deve ser chamada antes de iniciar o laco de controle.
  */
 void app_control_init(void);
 // Prepare the symmetric software command bound before ADC acquisition.
@@ -60,7 +57,7 @@ void app_control_init_with_limit(float limit);
  * Em falha numerica, reinicializa apenas esta fase e retorna 0 V.
  *
  * @param controller Ponteiro para o estado do controlador da fase processada.
- * @param error Erro filtrado atual da malha, em volts.
+ * @param error Erro atual da malha (sem filtragem FIR), em volts.
  * @return Acao de controle limitada a +/-CONFIG_APP_CONTROL_LIMIT_MV/1000,
  *         na escala de volts do software, ou zero em falha numerica.
  */
@@ -87,19 +84,17 @@ uint16_t app_control_voltage_to_dac(float control_voltage);
 bool app_control_request_capture(void);
 
 // Control-task only; returns true exactly once when a buffer becomes ready.
-bool app_control_store_telemetry(uint16_t val_r, uint16_t val_s,
-                                 uint16_t val_t);
+bool app_control_store_telemetry(uint16_t val_r);
 
-/* Same bounded atomic capture as store_telemetry, with raw and FIR-normalized
- * ADC volts. Arrays contain R/S/T and are copied synchronously when requested.
+/* Same bounded atomic capture as store_telemetry, with raw ADC voltage (V).
+ * Pass NULL for adc to capture only DAC commands.
  */
-bool app_control_store_sample(const uint16_t commands[3], const float adc[3],
-                              const float filtered_adc[3]);
+bool app_control_store_sample(uint16_t command_r, const float *adc_r);
 
-/* Single RMS consumer only. Returns false without changing outputs if no
+/* Single RMS consumer only. Returns false without changing output if no
  * complete capture exists; otherwise computes RMS and releases the buffer.
- * Output pointers may be NULL. No new capture is accepted during the read. */
-bool app_control_calc_rms(float *rms_r, float *rms_s, float *rms_t);
+ * Output pointer may be NULL. No new capture is accepted during the read. */
+bool app_control_calc_rms(float *rms_r);
 
 /* Estimated primary-equivalent compensation current from the actual DAC code.
  * MCP4922 uses denominator 4096; Vac=2*VDAC-Vref, Is=Vac/Rs.
@@ -113,7 +108,7 @@ app_control_dac_to_primary_current(uint16_t code) {
   return voltage * (N_COIN_TURNS / R_LOAD);
 }
 
-/* Core 0 worker: consume a 100 ms capture, report all current DC/RMS values;
- * detailed additionally reports phase R DAC and ADC/FIR voltage statistics.
+/* Core 0 worker: consume a 100 ms capture, report phase R current DC/RMS
+ * values; detailed additionally reports phase R DAC and ADC voltage statistics.
  * Same buffer ownership/return convention as calc_rms. */
-bool app_control_calc_rms_report(float *r, float *s, float *t, bool detailed);
+bool app_control_calc_rms_report(float *r, bool detailed);

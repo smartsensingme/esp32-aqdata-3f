@@ -9,20 +9,22 @@ fontes, modos temporários e registros dos ensaios. Os arquivos em
 - `CALIB_IS_ON=1`: prioridade máxima, preserva a verificação automática de
   polaridade da fase R/GPIO4 existente. Informa resposta positiva/negativa ou
   inconclusiva, deixa os DACs neutros e não inicia controle nem grava polaridade.
-- `CALIB_IS_ON=0`, `TEST_IS_ON=1`: três senos de 60 Hz nos DACs, defasados 120°.
-  ADC, alinhamento, FIR e controladores continuam calculando; as ações dos
-  controladores são descartadas. A telemetria usa os códigos de seno realmente
-  enviados, não as ações descartadas; corrente estimada no demo não é validação
-  de medição de corrente primária.
-- Ambos zero: malha fechada contínua R/S/T, mesmos ganhos em `app_control.h` e
-  estados independentes. O `esp_anti_windup` coordena PR+I por fase. Não há mais
-  máscara R-only ou encerramento programado de sintonia.
+- `CALIB_IS_ON=0`, `TEST_IS_ON=1`: seno de 60 Hz no canal A do MCP4922 (canal B
+  em neutro 2048). ADC e controlador continuam calculando; a ação do controlador
+  é descartada. A telemetria usa o código de seno realmente enviado, não a ação
+  descartada; corrente estimada no demo não é validação de medição de corrente
+  primária.
+- Ambos zero: malha fechada contínua monofásica (fase R), com os ganhos em
+  `app_control.h` aplicados diretamente ao erro bruto calibrado do ADC (sem FOH
+  nem `esp_fir`). O `esp_anti_windup` coordena PR+I na fase R. Apenas 1 chip
+  MCP4922 (`CS1`) é utilizado.
 
-GPIO7 baixo no reset, fora do modo de polaridade, pede calibração dos três
-offsets. Não é outro modo de compilação. Montagem completa, fontes ligadas e
-corrente primária nula nas três fases são pré-condições. DACs ficam em 2048;
-calibração termina antes de iniciar o modo escolhido. Solte GPIO7 antes de
-reiniciar com corrente. Padrão sem registro válido: 1,65 V em cada fase.
+GPIO7 baixo no reset, fora do modo de polaridade, pede calibração do offset da
+fase R (`calibration_v3`). Não é outro modo de compilação. Montagem completa,
+fontes ligadas e corrente primária nula na fase R são pré-condições. Os dois
+canais do MCP4922 ficam em 2048; a calibração termina antes de iniciar o modo
+escolhido. Solte GPIO7 antes de reiniciar com corrente. Padrão sem registro
+válido: 1,65 V.
 
 Foram removidos `TUNING_IS_ON`, `TUNING_DC_TEST`, `TUNING_AC_TEST`,
 `TUNING_HOLD_NEUTRAL`, `TUNING_DC_REFERENCE_A`, `ADC_QUIET_SPI`,
@@ -39,14 +41,14 @@ não os dez segundos inteiros. O controle só copia dados durante a captura;
 formatação/cálculos ficam no worker, com um único buffer pendente.
 
 A cada captura: `Icomp_mean` (DC/média com sinal), `Icomp_rms` (RMS total) e
-`Icomp_ac_rms` (RMS após retirar a média) das três correntes de compensação estimadas a partir dos DACs. Não são leituras de
-um segundo sensor de corrente. A cada sexta captura, aproximadamente 60 s:
-relatório R adicional de DAC, mínimo/máximo dos códigos, ADC calibrado antes do
-FIR e tensão reconstruída após FIR normalizado em DC. Para ADC/FIR: média/DC,
-RMS total, desvio padrão populacional e mínimo/máximo, mais bins de residual
-RMS em 60/120/180/300/420 Hz. DC e média são a mesma
-grandeza; desvio padrão populacional equivale ao RMS da componente sem DC.
-Para uma entrada AC, isso inclui o sinal desejado, não apenas ruído.
+`Icomp_ac_rms` (RMS após retirar a média) da corrente de compensação estimada da
+fase R a partir do DAC. Não é leitura de um segundo sensor de corrente. A cada
+sexta captura, aproximadamente 60 s: relatório R adicional de DAC, mínimo/máximo
+dos códigos e ADC calibrado (sem FIR): média/DC, RMS total, desvio padrão
+populacional e mínimo/máximo, mais bins de residual RMS em 60/120/180/300/420 Hz.
+DC e média são a mesma grandeza; desvio padrão populacional equivale ao RMS da
+componente sem DC. Para uma entrada AC, isso inclui o sinal desejado, não apenas
+ruído.
 
 Há latência de captura e escalonamento. O primeiro relatório pode atrasar caso
 uma calibração de partida ainda esteja terminando. Os diagnósticos de timing

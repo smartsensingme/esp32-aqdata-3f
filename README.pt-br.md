@@ -2,31 +2,28 @@
 
 *Leia em outros idiomas: [English](README.md)*
 
-Uma arquitetura de controle digital de latência ultrabaixa e otimizada em bare-metal para o ESP32-S3. Este projeto demonstra como implementar um **controlador Proporcional-Ressonante (PR) com requisitos temporais** para sistemas de rede trifásica (ex: inversores), acoplado a uma tabela de seno de 60 Hz com taxa fixa e telemetria pelo console USB.
+Uma arquitetura de controle digital de latência ultrabaixa e otimizada em bare-metal para o ESP32-S3. Este projeto demonstra como implementar um **controlador Proporcional-Ressonante (PR) com requisitos temporais** para sistema monofásico (fase R), acoplado a uma tabela de seno de 60 Hz com taxa fixa e telemetria pelo console USB.
 
 ## Arquitetura Central
 
 A interrupção DMA do ADC e a tarefa proprietária do controle ficam no Core 1. O processamento RMS e a apresentação dos diagnósticos ficam no Core 0. A afinidade reduz competição, mas interrupções, locks compartilhados do kernel e flash/cache ainda podem introduzir jitter; os resultados medidos não garantem hard real-time.
 
-- **Core 1:** Processa um frame de três conversões ADC a 14,4 kHz nominal, executa FIR/PR e escreve no DAC. No modo demo, uma LUT de 240 posições fornece três senos de 60 Hz. O barramento SPI dedicado permanece reservado; as esperas pelo hardware têm timeout e os erros são verificados.
+- **Core 1:** Processa um frame de uma conversão ADC (fase R) a 14,4 kHz, executa PR+I diretamente sobre o erro bruto calibrado (sem filtro FIR) e escreve em um único MCP4922 (canal A = fase R, canal B = neutro). No modo demo, uma LUT de 240 posições fornece um seno de 60 Hz no canal A. O barramento SPI dedicado permanece reservado; as esperas pelo hardware têm timeout e os erros são verificados.
 - **Core 0:** Usa handoff atômico para a captura RMS e consulta a conclusão uma vez por tick. Executa os logs RMS e a apresentação dos diagnósticos. O suporte a Wi-Fi/MQTT foi removido.
 
 ## Principais Características
 
 - **Disparo Contínuo via DMA do ADC**: Libera a tarefa de controle por callbacks de frame DMA do ADC. O instante de amostragem é distinto do instante de execução do callback e da tarefa.
-- **Cadência exata de 60 Hz por LUT**: O controlador ADC é configurado para 14,4 kHz por fase, produzindo exatamente 240 amostras por ciclo de 60 Hz. Uma LUT de 240 amostras avança uma posição por frame, com deslocamentos de 80 e 160 amostras para as demais fases.
-- **Driver SPI DAC em Bare-Metal**: Usa escrita direta nos registradores SPI/GPIO do MCP4922, com reserva exclusiva do barramento, esperas limitadas pelo hardware e tratamento de erro. Os relatórios registram custos medidos e limitações.
+- **Cadência exata de 60 Hz por LUT**: O controlador ADC é configurado para 14,4 kHz no canal R (`ADC_CHANNEL_3`, 1 conversão por frame), produzindo exatamente 240 amostras por ciclo de 60 Hz. No modo demo, uma LUT de 240 amostras avança uma posição por frame.
+- **Driver SPI DAC em Bare-Metal**: Usa escrita direta nos registradores SPI/GPIO para um único chip MCP4922 (`CS1`), com reserva exclusiva do barramento, esperas limitadas pelo hardware e tratamento de erro. Os relatórios registram custos medidos e limitações.
 - **Controlador Proporcional-Ressonante (PR)**: Componente `esp_pr` multirressonante amortecido, com ganho proporcional comum, sintonia por ramo, saturação e anti-windup configurável. Veja [API, equações e testes](components/esp_pr/README.md).
-- **FIR para tempo real**: Componente reutilizável `esp_fir` para filtros FIR reais arbitrários, com núcleos específicos para simetria e antissimetria, históricos espelhados fornecidos pelo chamador, processamento em IRAM e ausência de alocação ou módulo no caminho por amostra. A aplicação chama diretamente o núcleo simétrico para seu filtro de 15 coeficientes.
 - **Diagnóstico de Tempo Real**: `esp_rt_diagnostics` acumula tempos, overruns e eventos na task de controle. `esp_rt_diagnostics_reporter` transfere snapshots para uma task no Core 0 e classifica janelas possivelmente afetadas pelos próprios logs.
 
 ## Estrutura do Projeto
 
 * `managed_components/esp_mcp4922/`: Driver MCP4922 obtido por Git e fixado em `main/idf_component.yml`; alterações do código pertencem ao repositório independente do driver.
-* `components/esp_pr/`: Controlador PR reutilizável, estados independentes e testes no computador.
-* `components/esp_fir/`: Núcleos FIR geral, simétrico e antissimétrico reutilizáveis e testes no computador.
-* `main/app_control.c`: Configuração e chamadas diretas ao `esp_pr`, estados das três fases, conversão bipolar para DAC e cálculos de RMS.
-* `main/app_fir.c`: Coeficientes FIR e históricos dos filtros das três fases.
+* `components/esp_pr/`: Controlador PR reutilizável e testes no computador.
+* `main/app_control.c`: Configuração e chamadas diretas ao `esp_pr`, estado da fase R, conversão bipolar para DAC e cálculos de RMS.
 * `main/app_diagnostics.c`: Integração do diagnóstico, eventos do ADC e apresentação assíncrona no Core 0.
 * `main/main.c`: O orquestrador. Configura a arquitetura dual-core, o DMA do ADC e executa a seção crítica de altíssima velocidade.
 
@@ -36,13 +33,13 @@ A cada janela de 5 segundos, o reporter publica contagens da janela e totais des
 
 `quiet` e `log-affected` classificam possível interferência da apresentação; nenhuma classificação prova ausência de jitter. Um FIFO de timestamps com sequência mede a latência callback→tarefa, e resumos de etapas/intervalos ajudam a localizar atrasos. Essas medidas não observam diretamente o instante de conversão ou a borda física de LDAC.
 
-A configuração versionada usa `-O2`, FIR `-O3`, opções suportadas de IRAM para FreeRTOS/SPI/ring buffer, geração demo contínua, RMS e logs ativos. A CPU permanece em 160 MHz com PM desabilitado, conforme o contrato do timeout do DAC por ciclos. Uma falha real de transferência DAC para a aquisição e suspende o proprietário, mantendo a reserva de um SPI possivelmente ativo; é necessário reset.
+A configuração versionada usa `-O2`, opções suportadas de IRAM para FreeRTOS/SPI/ring buffer, CPU em 240 MHz, RMS e logs ativos. Uma falha real de transferência DAC para a aquisição e suspende o proprietário, mantendo a reserva de um SPI possivelmente ativo; é necessário reset.
 
 
 ## Configuração de Hardware
 
-* **Entrada do ADC (ADC1)**: GPIO 4 (Fase R), GPIO 5 (Fase S), GPIO 6 (Fase T)
-* **SPI do DAC (SPI2)**: MOSI (GPIO 17), SCK (GPIO 18), LDAC (GPIO 21), CS1 (GPIO 15), CS2 (GPIO 16)
+* **Entrada do ADC (ADC1)**: GPIO 4 (Fase R / `ADC_CHANNEL_3`)
+* **SPI do DAC (SPI2, 1 chip MCP4922)**: MOSI (GPIO 17), SCK (GPIO 18), LDAC (GPIO 21), CS1 (GPIO 15)
 
 ## Como Compilar e Rodar
 
@@ -96,23 +93,26 @@ Este projeto está sob a licença MIT.
 
 ## Calibração de offset na partida
 
-Os offsets ADC usam +1,65 V por fase como padrão. GPIO7 baixo na partida
-solicita calibração e persistência em NVS antes de iniciar a malha. Todos os
-DACs iniciam no ponto médio (2048). Veja o [procedimento de calibração](docs/offset-calibration.md)
-para ligação, condição de erro zero, configuração e tratamento de falhas.
+O offset do ADC da fase R usa +1,65 V como padrão. GPIO7 baixo na partida
+solicita calibração e persistência em NVS (`calibration_v3`) antes de iniciar a
+malha. Ambos os canais do MCP4922 iniciam no ponto médio (2048). Veja o
+[procedimento de calibração](docs/offset-calibration.md) para ligação, condição
+de erro zero, configuração e tratamento de falhas.
 
 ## Comissionamento do controlador
 
-Os mesmos ganhos provisórios são usados nas três fases. Apenas `TEST_IS_ON`
-(senos de teste) e `CALIB_IS_ON` (polaridade) selecionam modos de compilação.
-Ambos zero fecham as três malhas continuamente. Relatórios DC/RMS a cada 10 s,
-e detalhes ADC/FIR R a cada 60 s. Veja [operação atual](docs/operation-modes.md).
+A operação monofásica (fase R) usa os ganhos provisórios em `main/app_control.h`
+diretamente sobre o erro bruto do ADC (`esp_fir` foi removido do projeto).
+Apenas `TEST_IS_ON` (seno de teste monofásico) e `CALIB_IS_ON` (polaridade)
+selecionam modos de compilação. Ambos zero fecham a malha da fase R
+continuamente. Relatórios DC/RMS a cada 10 s, e detalhes DAC/ADC da fase R a
+cada 60 s. Veja [operação atual](docs/operation-modes.md).
 
 O controlador atual acrescenta um ramo integral `esp_pid` em paralelo ao PR.
 Veja [integração PR/PID e comissionamento](docs/pr-pid-integration.md) para o
 anti-windup coordenado da soma, estatísticas AC/DC, escala com Rs medido de
 1,985 kΩ e limitações da validação física.
 
-Os relatórios agora separam média, RMS total e RMS AC, inclusive em DC. O offset
-usa média aparada após FIR com ganho DC normalizado; não usa RMS como offset.
-Veja [RMS e calibração](docs/rms-and-offset.md).
+Os relatórios separam média, RMS total e RMS AC, inclusive em DC. O offset usa
+média aparada diretamente das amostras calibradas do ADC; não usa RMS como
+offset. Veja [RMS e calibração](docs/rms-and-offset.md).

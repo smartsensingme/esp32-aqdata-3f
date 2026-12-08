@@ -22,7 +22,7 @@ config APP_OFFSET_CAL_GPIO
         for release and a second press, each stable for at least one second.
         GPIO48 is an active-low digital LED output (low on, high off). The LED stays on during
         measurement/persistence and turns off on success.
-        All three phases must have zero physical error. The DAC stays at midpoint
+        Phase R must have zero physical error. The DAC stays at midpoint
         until calibration and NVS commit finish. Release before the next reset
         to reuse the stored record. Choose an unused, board-accessible GPIO;
         MCP4922 pin conflicts are rejected at startup.
@@ -43,8 +43,8 @@ config APP_RMS_LOG_ENABLE
     bool "Print RMS values to the console"
     default y
     help
-        Print three-phase compensation DC/total RMS every 10 seconds and
-        detailed phase R ADC/FIR population statistics every 60 seconds.
+        Print phase R compensation DC/total RMS every 10 seconds and
+        detailed phase R DAC/ADC population statistics every 60 seconds.
         Each capture contains 100 ms of samples. Formatting runs on Core 0;
         disabling output preserves acquisition, capture and calculations.
 
