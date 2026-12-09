@@ -1,0 +1,512 @@
+% ============================================================
+% Capítulo 1 -- Modelagem Analítica e Identificação Experimental da Planta
+% ============================================================
+\begin{refsection}
+\chapter{Modelagem Analítica e Identificação Experimental da Planta}
+\label{cap:modelagem}
+
+O projeto de um controlador capaz de manter fluxo magnético nulo em um transdutor de corrente exige um modelo dinâmico fiel da planta física. Este capítulo constrói essa representação analítica a partir do circuito elétrico completo do protótipo, decompondo o sistema em cinco subsistemas acoplados: filtragem pós-DAC, amplificador de transcondutância, circuito magnético em ferrite com entreferro, transdução no sensor de efeito Hall e condicionamento analógico anti-aliasing. Em seguida, agrupa os polos de alta frequência em um modelo reduzido de segunda ordem com atraso de transporte digital, estabelece os procedimentos de bancada para extração experimental dos parâmetros e consolida a tabela mestre de constantes adotada em todo o livro.
+
+% ============================================================
+\section{Arquitetura do Transdutor de Corrente em Malha Fechada}
+\label{sec:arq_transdutor}
+% ============================================================
+
+A medição exata de correntes elétricas com amplo espectro harmônico — desde componentes contínuas até múltiplos de quilohertz — é um requisito central em instrumentação eletrônica e eletrônica de potência \citep{ripka2010Electric}. Transdutores de corrente baseados no efeito Hall operando em malha aberta sofrem com deriva térmica de sensibilidade, não linearidade e histerese do núcleo magnético, além de limitação de largura de banda \citep{ripka2010Electric,ripka2021Magnetic}. Para superar essas limitações, emprega-se a topologia em \textbf{malha fechada} (também conhecida como balanceamento de fluxo ou \textit{zero-flux}) \citep{ripka2010Electric,cristaldi2001Linearization}.
+
+A Figura~\ref{fig:sistema_completo} apresenta a arquitetura completa do sistema de medição em estudo. O condutor primário, percorrido pela corrente desconhecida $I(t)$, atravessa um núcleo de ferrite dotado de um entreferro (\textit{air gap}) onde está alojado um sensor de efeito Hall linear. Uma bobina secundária de compensação $L$, contendo $N_2$ espiras, envolve o mesmo núcleo magnético.
+
+\begin{figure}[p]
+	\centering
+	\includegraphics[width=.9\textheight,angle=-90]{SistemaCompleto6.eps}
+	\caption{Diagrama esquemático completo do sistema de medição de corrente em malha fechada controlado digitalmente pelo ESP32-S3.}
+	\label{fig:sistema_completo}
+\end{figure}
+
+O princípio de funcionamento consiste em utilizar o sinal do sensor Hall ($V_s$) como variável de erro de fluxo magnético. Esse sinal é filtrado, deslocado em nível contínuo (\SI{1.65}{V}), amplificado e digitalizado pelo conversor analógico-digital (ADC) do microcontrolador ESP32-S3. Um algoritmo de controle digital processa esse erro e comanda um conversor digital-analógico externo (MCP4922) via barramento SPI. A tensão do DAC é suavizada por filtros ativos e passivos, gerando o sinal de controle $V_{ac}(t)$, que aciona um amplificador operacional configurado como fonte de corrente controlada por tensão (amplificador de transcondutância).
+
+No circuito da Figura~\ref{fig:sistema_completo}, quando o controlador anula o fluxo resultante no entreferro, a força magnetomotriz gerada pela bobina secundária iguala-se à força magnetomotriz do condutor primário:
+\begin{equation}
+	N_2 I_L(t) = N_1 I(t).
+	\label{eq:equilibrio_fmm}
+\end{equation}
+Nessa condição de equilíbrio, a corrente de compensação $I_L(t)$, que atravessa o resistor de amostragem $R_s = \SI{2}{k\ohm}$, torna-se uma réplica em escala exata da corrente primária $I(t)$, independente da sensibilidade exata do sensor Hall ou de pequenas variações da permeabilidade do núcleo.
+
+Para esse sistema funcionar corretamente, um controlador digital que garanta a condi'vcão de equilíbrio \eqref{eq:equilibrio_fmm} é fundamental. O ajuste puramente empírico dos ganhos desse controlador (um controladores PI somado a múltiplos ramos ressonantes) esbarra na perda de margem de fase em frequências elevadas \citep{yepes2011Analysis}. Então, para garantir estabilidade robusta e rastreamento de cargas fortemente não lineares (como retificadores de meia onda ou cargas chaveadas a TRIAC), é indispensável conhecer a função de transferência de malha aberta da planta analógica, $G_p(s)$, e o atraso total de transporte do laço digital, $T_d$. Dessa forma, os ganhos do controlador podem ser calculados de forma a satisfazer os critérios específicos da aplicação.
+
+
+% ============================================================
+\section{Modelagem Física dos Subsistemas Analógicos}
+\label{sec:modelagem_subsistemas}
+% ============================================================
+
+Para obter a função de transferência completa entre a tensão comandada no conversor digital-analógico ($V_{\mathrm{DAC}}$) e a tensão lida pelo conversor analógico-digital ($V_{\mathrm{ADC}}$) (Figura~\ref{fig:sistema_completo}), divide-se o sistema em cinco subsistemas acoplados:
+\begin{listenum}
+	\item estágio de reconstrução e filtragem na saída do DAC ($V_{\mathrm{DAC}} \rightarrow V_{ac}$);
+	\item amplificador de transcondutância e bobina secundária ($V_{ac} \rightarrow I_L$);
+	\item circuito magnético do núcleo de ferrite com entreferro ($I, I_L \rightarrow B$);
+	\item transdução magnética no sensor de efeito Hall ($B \rightarrow V_s$);
+	\item condicionamento analógico, ganho e filtragem anti-aliasing ($V_s \rightarrow V_{\mathrm{ADC}}$).
+\end{listenum}
+Nas subseções seguintes, a função de transferência de cada um desses cinco subsistemas é deduzida analiticamente.
+
+% ------------------------------------------------------------
+\subsection{Estágio de Filtragem da Saída do DAC}
+\label{sec:filtro_dac}
+% ------------------------------------------------------------
+
+Observando o canto superior direito da Figura~\ref{fig:sistema_completo}, a saída analógica do conversor MCP4922 ($V_{\mathrm{DAC}}$) alimenta um filtro ativo passa-baixas de segunda ordem na topologia \textbf{Sallen-Key} \citep{sallen1955Practical,sedra2020Microelectronic} (Figura~\ref{fig:filtro}), formado pelos resistores $R_1 = R_2 = \SI{1.6}{k\ohm}$, capacitores $C_1 = C_2 = \SI{1}{nF}$ e malha de ganho com $R_3 = R_4 = \SI{3.1}{k\ohm}$. O ganho estático dessa estrutura na banda passante é
+\begin{equation}
+	K_{\mathrm{SK}} = 1 + \frac{R_3}{R_4} = 1 + \frac{\SI{3.1}{k\ohm}}{\SI{3.1}{k\ohm}} = 2.
+	\label{eq:k_sk}
+\end{equation}
+Para componentes iguais ($R_1 = R_2 = R_{\mathrm{SK}}$ e $C_1 = C_2 = C_{\mathrm{SK}}$), a frequência natural ($\omega_{\mathrm{SK}}$) e o fator de amortecimento ($\zeta_{\mathrm{SK}}$) do filtro Sallen-Key são \citep{sallen1955Practical}:
+\begin{equation*}
+	\omega_{\mathrm{SK}} = \frac{1}{R_{\mathrm{SK}} C_{\mathrm{SK}}} = \frac{1}{\SI{1.6}{k\ohm} \times \SI{1}{nF}} = \SI{625}{krad/s} \quad \left(f_{\mathrm{SK}} \approx \SI{99.5}{kHz}\right),
+\end{equation*}
+\begin{equation*}
+	\zeta_{\mathrm{SK}} = \frac{3 - K_{\mathrm{SK}}}{2} = \frac{3 - 2}{2} = 0{,}5.
+\end{equation*}
+
+\begin{figure}[btp]
+	\centering
+	\includegraphics[width=.35 \textheight]{Filtro.eps}
+	\caption{Estágio de reconstrução e filtragem na saída do DAC (filtro Sallen-Key seguido de seção RC passiva).}
+	\label{fig:filtro}
+\end{figure}
+
+Conforme a Figura~\ref{fig:filtro}, imediatamente após o estágio Sallen-Key há um filtro passivo RC adicional composto por $R_5 = \SI{16}{k\ohm}$ e $C_3 = \SI{100}{pF}$, cuja constante de tempo é
+\begin{equation*}
+	\tau_{\mathrm{RC}} = R_5 C_3 = \SI{16}{k\ohm} \times \SI{100}{pF} = \SI{1.6}{\micro s} \quad \left(f_{c,\mathrm{RC}} \approx \SI{99.5}{kHz}\right).
+\end{equation*}
+Reunindo os dois estágios em cascata, a função de transferência exata do filtro de reconstrução pós-DAC é
+\begin{equation}
+	G_{\mathrm{DAC}}(s) = \frac{V_{ac}(s)}{V_{\mathrm{DAC}}(s)} = \frac{K_{\mathrm{SK}}}{\left(1 + \dfrac{2\zeta_{\mathrm{SK}}}{\omega_{\mathrm{SK}}}s + \dfrac{s^2}{\omega_{\mathrm{SK}}^2}\right)\left(1 + s\tau_{\mathrm{RC}}\right)}.
+	\label{eq:gdac}
+\end{equation}
+
+Como ambas as frequências de corte estão posicionadas em aproximadamente \SI{100}{kHz}, dentro da faixa útil de atuação do controlador digital (abaixo de \SI{20}{kHz}) os termos de ordem superior em $s^2$ e $s^3$ do denominador são desprezíveis. O estágio pós-DAC reduz-se, assim, a um modelo equivalente de primeira ordem que preserva o mesmo atraso de fase em baixas frequências:
+\begin{equation}
+	G_{\mathrm{DAC}}(s) \approx \frac{K_{\mathrm{SK}}}{1 + s\tau_{\mathrm{DAC,eq}}} = \frac{2}{1 + s\tau_{\mathrm{DAC,eq}}},
+	\label{eq:gdac_aprox}
+\end{equation}
+com constante de tempo equivalente dada por
+\begin{equation}
+	\tau_{\mathrm{DAC,eq}} = \frac{2\zeta_{\mathrm{SK}}}{\omega_{\mathrm{SK}}} + \tau_{\mathrm{RC}} = \SI{1.6}{\micro s} + \SI{1.6}{\micro s} = \SI{3.2}{\micro s}.
+	\label{eq:tau_dac_eq}
+\end{equation}
+Fisicamente, o valor $\tau_{\mathrm{DAC,eq}} = \SI{3.2}{\micro s}$ indica que o filtro atenua eficazmente os degraus de quantização e o ruído de chaveamento SPI acima de \SI{100}{kHz}, introduzindo um atraso de fase inferior a \SI{1.2}{\degree} na maior frequência harmônica de interesse (\SI{660}{Hz}).
+
+% ------------------------------------------------------------
+\subsection{Amplificador de Transcondutância (Fonte de Corrente)}
+\label{sec:driver_transcondutancia}
+% ------------------------------------------------------------
+
+A tensão filtrada $V_{ac}$ é aplicada à entrada não inversora ($+$) do amplificador operacional que aciona a bobina secundária $L$. A Figura~\ref{fig:driver_transcondutancia} destaca a topologia desse estágio: a bobina de compensação (com indutância $L$ e resistência série $R_L$) está inserida \textbf{dentro da malha de realimentação negativa} do amplificador operacional, enquanto o resistor de medição $R_s = \SI{2}{k\ohm}$ conecta o nó inversor ($-$) à referência. Para um amplificador operacional ideal (ganho de malha aberta infinito), o curto-circuito virtual entre as entradas impõe $V_{R_s}(s) = V_{ac}(s)$ instantaneamente. Como a corrente de entrada do terminal inversor é nula, toda a corrente $I_L(s)$ que percorre a bobina $L$ flui por $R_s$, resultando em
+\begin{equation*}
+	I_L(s) = \frac{V_{ac}(s)}{R_s}.
+\end{equation*}
+
+\begin{figure}[btp]
+	\centering
+	\includegraphics[width=.5\textheight]{FonteCorrente.eps}
+	\caption{Estágio acionador da bobina secundária configurado como fonte de corrente controlada por tensão.}
+	\label{fig:driver_transcondutancia}
+\end{figure}
+
+A principal vantagem dessa topologia é que a impedância indutiva $sL$ e a força eletromotriz induzida na bobina secundária pelo fluxo primário são compensadas instantaneamente pela excursão da tensão de saída $V_I(s)$ do amplificador operacional. Para avaliar até que frequência essa idealidade se mantém — garantindo validade desde corrente contínua ($\omega = 0$) até as frequências elevadas da malha de controle —, adota-se o modelo de ganho de malha aberta de polo dominante do amplificador operacional \citep{sedra2020Microelectronic,gray2009Analysis}:
+\begin{equation}
+	A_{\mathrm{ol}}(s) = \frac{A_0}{1 + s/\omega_{p,\mathrm{ol}}} \qquad \Longrightarrow \qquad \frac{1}{A_{\mathrm{ol}}(s)} = \frac{1}{A_0} + \frac{s}{\omega_t},
+	\label{eq:gdriver_normal}
+\end{equation}
+onde $A_0$ é o ganho de malha aberta em corrente contínua (tipicamente $A_0 \in [10^5,\, 10^6]$ em amplificadores operacionais de uso geral), $\omega_{p,\mathrm{ol}}$ é a frequência angular do polo dominante interno e $\omega_t = A_0\omega_{p,\mathrm{ol}} = 2\pi\,\mathrm{GBW}$ é o produto ganho-banda em radianos por segundo. Equacionando a malha da Figura~\ref{fig:driver_transcondutancia}, tem-se
+\begin{equation*}
+	V_I(s) = A_{\mathrm{ol}}(s)\left[V_{ac}(s) - R_s I_L(s)\right] \qquad \text{e} \qquad I_L(s) = \frac{V_I(s)}{R_s + R_L + sL}.
+\end{equation*}
+Substituindo $V_I(s)$, isolando a relação de transcondutância $I_L(s)/V_{ac}(s)$ e inserindo \eqref{eq:gdriver_normal}, obtém-se a função de transferência exata do estágio acionador:
+\begin{equation*}
+	G_{\mathrm{driver}}(s) = \frac{I_L(s)}{V_{ac}(s)} = \left(\frac{1}{R_s}\right) \frac{1}{\left(1 + \dfrac{R_s + R_L}{A_0 R_s}\right) + \left(\dfrac{R_s + R_L}{\omega_t R_s} + \dfrac{L}{A_0 R_s}\right)s + \left(\dfrac{L}{\omega_t R_s}\right)s^2}.
+\end{equation*}
+
+Como $A_0 \gg 1$ (tipicamente $10^5$ a $10^6$) e $R_s = \SI{2}{k\ohm} \gg R_L$, o desvio de ganho em corrente contínua $(R_s + R_L)/(A_0 R_s) \sim 10^{-5}$ é desprezível. Além disso, no coeficiente linear em $s$, a razão entre os dois termos vale $\omega_{p,\mathrm{ol}} L / (R_s + R_L)$: como o polo dominante interno $f_{p,\mathrm{ol}} = \mathrm{GBW}/A_0$ situa-se tipicamente em poucos hertz ($\sim \SI{1}{Hz}$ a $\SI{10}{Hz}$ para $\mathrm{GBW} = \SI{1}{MHz}$), muito abaixo da frequência de corte $R_s/(2\pi L)$ associada à bobina com o resistor de amostragem (da ordem de quilohertz), tem-se $L/(A_0 R_s) \ll (R_s + R_L)/(\omega_t R_s)$. Assim, em toda a faixa de frequências de operação (inclusive em DC), a função de transferência do estágio acionador simplifica-se para:
+\begin{equation}
+	G_{\mathrm{driver}}(s) \approx \left(\frac{1}{R_s}\right) \frac{1}{1 + \left(\dfrac{R_s + R_L}{\omega_t R_s}\right)s + \left(\dfrac{L}{\omega_t R_s}\right)s^2}.
+	\label{eq:gdriver}
+\end{equation}
+
+Na Equação~\eqref{eq:gdriver}, como $R_s = \SI{2}{k\ohm}$ é significativamente maior que a resistência ôhmica da bobina $R_L$, e $\omega_t \ge \SI{6.28e6}{rad/s}$ (para um amplificador operacional com $\mathrm{GBW} \ge \SI{1}{MHz}$), a frequência natural
+\begin{equation*}
+	\omega_{n,\mathrm{drv}} = \sqrt{\frac{\omega_t R_s}{L}}
+\end{equation*}
+situa-se muito acima da largura de banda do sistema amostrado. Portanto, desde que a tensão de saída
+\begin{equation*}
+	V_I(t) = (R_s + R_L)I_L(t) + L\frac{\mathrm{d}I_L(t)}{\mathrm{d}t}
+\end{equation*}
+não sature nos limites de alimentação durante transitórios rápidos ($\mathrm{d}I_L/\mathrm{d}t$ elevado) — motivo pelo qual o filtro de terceira ordem pós-DAC atenua o ruído de quantização antes da entrada do driver —, o estágio acionador reduz-se à transcondutância puramente resistiva:
+\begin{equation}
+	G_{\mathrm{driver}}(s) \approx \frac{1}{R_s}.
+	\label{eq:gdriver_ideal}
+\end{equation}
+Essa simplificação elimina a constante de tempo elétrica $L/R_L$ da bobina secundária da dinâmica de malha aberta, o que simplifica drasticamente o projeto do controlador no Capítulo~\ref{cap:controlador_continuo}.
+
+% ------------------------------------------------------------
+\subsection{Circuito Magnético: Núcleo de Ferrite e Entreferro}
+\label{sec:circuito_magnetico}
+% ------------------------------------------------------------
+
+A Figura~\ref{fig:circuito_magnetico} mostra o circuito magnético equivalente do núcleo de ferrite onde o sensor Hall está alojado \citep{erickson2020Fundamentals}. O núcleo apresenta seção transversal efetiva $A_e$, comprimento médio do caminho magnético no ferrite $l_c$ (permeabilidade relativa $\mu_r$) e comprimento do entreferro $l_g$.
+
+\begin{figure}[hbtp]
+	\begin{center}
+	\begin{circuitikz}[american, scale=0.95, transform shape, color=bookprimary!90!black]
+		\draw[thick] (0,0) to[V, l={$\mathcal{F}_1 = N_1 I$}, color=bookprimary!90!black] (0,2.6)
+		to[R, l={$\mathcal{R}_c$ (Ferrite)}, i={$\Phi(t)$}, color=bookprimary!90!black] (5.8,2.6)
+		to[R, l={$\mathcal{R}_g$ (Entreferro/Hall)}, color=booksecondary!95!black] (5.8,0)
+		to[V, l={$\mathcal{F}_2 = N_2 I_L$}, color=bookprimary!90!black] (0,0);
+	\end{circuitikz}
+	\end{center}
+	\caption{Circuito magnético equivalente do transdutor em malha fechada.}
+	\label{fig:circuito_magnetico}
+\end{figure}
+
+Pela Lei de Hopkinson \citep{erickson2020Fundamentals}, o fluxo magnético $\Phi(t)$ no núcleo resulta da oposição entre a força magnetomotriz primária ($\mathcal{F}_1 = N_1 I$, com $N_1 = 1$) e a força magnetomotriz de compensação ($\mathcal{F}_2 = N_2 I_L$), ou seja,
+\begin{equation*}
+	\Phi(t) = \frac{N_1 I(t) - N_2 I_L(t)}{\mathcal{R}_c + \mathcal{R}_g}, \qquad \text{onde} \qquad \mathcal{R}_c = \frac{l_c}{\mu_0 \mu_r A_e} \quad \text{e} \quad \mathcal{R}_g = \frac{l_g}{\mu_0 A_e}.
+\end{equation*}
+Como o núcleo é construído em ferrite ($\mu_r \gg 1000$) e o entreferro necessário para acomodar o encapsulamento do sensor Hall possui tipicamente $l_g \in [\SI{1}{mm}, \SI{2}{mm}]$, a relutância do ar domina o circuito magnético ($\mathcal{R}_g \gg \mathcal{R}_c$). Definindo o comprimento efetivo do entreferro como
+\begin{equation*}
+	l_{\mathrm{eff}} = l_g + \frac{l_c}{\mu_r},
+\end{equation*}
+que incorpora também o efeito de espraiamento de fluxo (\textit{fringing}) no entreferro \citep{balakrishnan1997Air}, a densidade de fluxo magnético $B(t) = \Phi(t)/A_e$ que atravessa o elemento Hall é dada por
+\begin{equation}
+	B(t) = K_{\mathrm{mag}} \left[ N_1 I(t) - N_2 I_L(t) \right], \qquad \text{com} \qquad K_{\mathrm{mag}} = \frac{\mu_0}{l_{\mathrm{eff}}} \;\; \left[\si{T/(A\cdot esp)}\right].
+	\label{eq:b_flux}
+\end{equation}
+Diferentemente de núcleos de ferro-silício laminado — nos quais correntes parasitas de Foucault já introduzem atenuação e atraso de fase em poucos quilohertz —, a elevada resistividade elétrica do ferrite garante que a constante $K_{\mathrm{mag}}$ permaneça puramente real (sem atraso de fase mensurável) até centenas de quilohertz \citep{erickson2020Fundamentals}. 
+
+Aplicando a transformada de Laplace a \eqref{eq:b_flux} e definindo a força magnetomotriz resultante $\mathcal{F}(s) = N_1 I(s) - N_2 I_L(s)$, a função de transferência do circuito magnético reduz-se, dentro da banda de interesse, a um ganho puramente estático:
+\begin{equation}
+	G_{\mathrm{mag}}(s) = \frac{B(s)}{\mathcal{F}(s)} = K_{\mathrm{mag}} = \frac{\mu_0}{l_{\mathrm{eff}}}.
+	\label{eq:gmag}
+\end{equation}
+Em particular, para fins de modelagem da planta de malha aberta com corrente primária nula ($I(s) = 0$), a relação entre a corrente de compensação e a densidade de fluxo no entreferro é dada por
+\begin{equation*}
+	\left.\frac{B(s)}{I_L(s)}\right|_{I=0} = -N_2\,G_{\mathrm{mag}}(s) = -N_2 K_{\mathrm{mag}},
+\end{equation*}
+cujo sinal negativo reflete a oposição entre o campo gerado pela bobina secundária e o fluxo primário.
+
+% ------------------------------------------------------------
+\subsection{Transdução no Sensor Hall e Estágio de Condicionamento}
+\label{sec:hall_condicionamento}
+% ------------------------------------------------------------
+
+O sensor de efeito Hall converte a densidade de fluxo magnético $B(s)$ em uma tensão proporcional com sensibilidade $S_H$ (em \si{V/T}) \citep{ripka2021Magnetic}. Sensores Hall integrados lineares possuem largura de banda finita definida por seu filtro interno ou circuito de estabilização \textit{chopper} \citep{jiang2014Continuous}, modelada por um polo de primeira ordem em $\omega_H = 2\pi f_H$ (tipicamente $f_H \in [\SI{20}{kHz}, \SI{50}{kHz}]$). Isto é equivalente a
+\begin{equation}
+	G_H(s) = \frac{V_s(s)}{B(s)} = \frac{S_H}{1 + s/\omega_H} = \frac{S_H}{1 + s\tau_H}.
+	\label{eq:hall}
+\end{equation}
+
+No protótipo adotado neste livro, utiliza-se o sensor de efeito Hall linear Honeywell SS49E, de arquitetura puramente analógica com resistores de filme fino ajustados a laser. Alimentado com $V_{\mathrm{ref}} = \SI{3.3}{V}$, o dispositivo apresenta tensão quiescente nominal de $V_{\mathrm{ref}}/2 = \SI{1.65}{V}$ (para $B = 0$) e sensibilidade típica $S_H \approx \SI{9.24}{V/T}$ (\SI{0.924}{mV/G}, podendo variar entre \SI{6.6}{V/T} e \SI{11.5}{V/T} conforme a tolerância de fabricação). Sua dinâmica interna é caracterizada por um tempo de resposta típico $\tau_H = \SI{3}{\micro s}$, correspondente a um polo de primeira ordem em $f_H = 1/(2\pi\tau_H) \approx \SI{53}{kHz}$ (para carga nominal de \SI{10}{k\ohm}), confirmando a validade direta do modelo \eqref{eq:hall}.
+
+Na sequência (canto inferior esquerdo da Figura~\ref{fig:sistema_completo}), o sinal $V_s$ atravessa o estágio de filtragem anti-aliasing, deslocamento de referência e amplificação ilustrado na Figura~\ref{fig:Condicionamento}. Esse bloco reúne três polos distintos:
+\begin{listenum}
+	\item \textbf{Polo Dominante do Filtro Anti-Aliasing ($f_{c,\mathrm{in}} = \SI{4.82}{kHz}$):} Na entrada não inversora ($+$) do amplificador operacional, o resistor $R_{\mathrm{in}} = \SI{10}{k\ohm}$ forma um filtro passa-baixas com $C_{\mathrm{in}} = \SI{3.3}{nF}$ (conectado à referência AC de \SI{1.65}{V}, desacoplada ao terra por \SI{10}{\micro F}):
+	\begin{equation*}
+		\tau_{\mathrm{in}} = R_{\mathrm{in}} C_{\mathrm{in}} = \SI{10}{k\ohm} \times \SI{3.3}{nF} = \SI{33.0}{\micro s} \quad \Longrightarrow \quad f_{c,\mathrm{in}} = \frac{1}{2\pi \tau_{\mathrm{in}}} = \SI{4.82}{kHz}.
+	\end{equation*}
+	\item \textbf{Amplificador de Ganho $G_{\mathrm{amp}} = 40$:} O estágio não inversor impõe o ganho estático \citep{sedra2020Microelectronic}
+	\begin{equation*}
+		G_{\mathrm{amp}} = 1 + \frac{\SI{390}{k\ohm}}{\SI{10}{k\ohm}} = 40.
+	\end{equation*}
+	Como o estágio opera com ganho em malha fechada elevado ($40\times$), a largura de banda do próprio amplificador operacional reduz-se para $f_{\mathrm{amp}} = \mathrm{GBW}/40$ \citep{sedra2020Microelectronic}. Para um amplificador operacional de uso geral com $\mathrm{GBW} = \SI{1}{MHz}$, surge um polo relevante em $f_{\mathrm{amp}} = \SI{25}{kHz}$ ($\tau_{\mathrm{amp}} = 40/(2\pi\,\mathrm{GBW}) \approx \SI{6.37}{\micro s}$).
+	\item \textbf{Proteção e Filtro RC de Entrada do ADC:} Após os diodos de grampeamento com resistor de \SI{1}{k\ohm}, há um buffer seguidor de tensão e o filtro RC de entrada do conversor ($R_{\mathrm{adc}} = \SI{47}{\ohm}$ e $C_{\mathrm{adc}} = \SI{100}{nF}$), cuja constante de tempo é $\tau_{\mathrm{adc}} = \SI{4.7}{\micro s}$ ($f_{c,\mathrm{adc}} = \SI{33.9}{kHz}$).
+\end{listenum}
+
+\begin{figure}[btp]
+	\centering
+	\includegraphics[width=\textwidth]{Condicionamento.eps}
+	\caption{Circuito de condicionamento analógico, ganho ($40\times$) e filtragem anti-aliasing.}
+	\label{fig:Condicionamento}
+\end{figure}
+
+Reunindo todos os elementos entre $V_s(s)$ e $V_{\mathrm{ADC}}(s)$, obtém-se a função de transferência do estágio de condicionamento:
+\begin{equation}
+	G_{\mathrm{cond}}(s) = \frac{V_{\mathrm{ADC}}(s)}{V_s(s)} = \frac{G_{\mathrm{amp}}}{\left(1 + s\tau_{\mathrm{in}}\right)\left(1 + s\tau_{\mathrm{amp}}\right)\left(1 + s\tau_{\mathrm{adc}}\right)}.
+	\label{eq:gcond}
+\end{equation}
+
+% ============================================================
+\section{Modelo Global da Planta, Perturbação Primária e Atraso Digital}
+\label{sec:modelo_global}
+% ============================================================
+
+A Figura~\ref{fig:diagrama_blocos} apresenta o diagrama de blocos completo do sistema de controle em malha fechada, evidenciando como a corrente primária $I(s)$ entra como perturbação de fluxo e como o controlador digital $C(z)$ atua para rejeitá-la mantendo $B(s) \rightarrow 0$.
+
+\begin{figure}[btp]
+	\begin{center}
+		\begin{tikzpicture}[
+			auto,
+			scale=0.92, transform shape,
+			node distance=12mm and 9mm,
+			block/.style={draw=bookprimary!85!black, thick, rectangle, minimum height=10.5mm, minimum width=17mm, align=center, rounded corners=2.5pt, fill=bookprimary!6},
+			sum/.style={draw=booksecondary!90!black, thick, circle, inner sep=1.5pt, minimum size=6.5mm, fill=booksecondary!18},
+			>={Stealth[scale=1.0]}
+			]
+			% Linha direta (Magnética + Hall + Condicionamento)
+			\node (in) {$I(s)$};
+			\node[block, right=7mm of in] (n1) {$N_1$};
+			\node[sum, right=7mm of n1] (sum_mag) {$+$};
+			\node[block, right=18mm of sum_mag] (kmag) {$K_{\mathrm{mag}}$\\$\dfrac{\mu_0}{l_{\mathrm{eff}}}$};
+			\node[block, right=16mm of kmag] (hall) {Sensor Hall\\$\dfrac{S_H}{1+s\tau_H}$};
+			\node[block, right=16mm of hall] (cond) {Filtro + Ganho\\$G_{\mathrm{cond}}(s)$};
+			\node[right=8mm of cond] (vadc) {$V_{\mathrm{ADC}}(s)$};
+			
+			% Realimentação (ESP32-S3 + DAC + Driver + N2)
+			\node[block, below=14mm of cond, fill=booksecondary!12, draw=booksecondary!90!black] (esp) {ESP32-S3\\$C(z)e^{-sT_d}$};
+			\node[block, left=9mm of esp] (gdac) {Filtro DAC\\$G_{\mathrm{DAC}}(s)$};
+			\node[block, left=9mm of gdac] (drv) {Driver + $R_s$\\$\dfrac{1}{R_s}$};
+			\node[block, left=9mm of drv] (n2) {$N_2$};
+			
+			% Ligações superiores
+			\draw[->, thick, bookprimary!90!black] (in) -- (n1);
+			\draw[->, thick, bookprimary!90!black] (n1) -- (sum_mag);
+			\draw[->, thick, bookprimary!90!black] (sum_mag) -- node[above, black] {$\mathcal{F}$} (kmag);
+			\draw[->, thick, bookprimary!90!black] (kmag) -- node[above, black] {$B(s)$} (hall);
+			\draw[->, thick, bookprimary!90!black] (hall) -- node[above, black] {$V_s(s)$} (cond);
+			\draw[->, thick, bookprimary!90!black] (cond) -- (vadc);
+			
+			% Ligações inferiores
+			\draw[->, thick, bookprimary!90!black] ($(cond.east)+(4mm,0)$) |- (esp.east);
+			\draw[->, thick, bookprimary!90!black] (esp) -- node[above, black] {$V_{\mathrm{DAC}}$} (gdac);
+			\draw[->, thick, bookprimary!90!black] (gdac) -- node[above, black] {$V_{ac}$} (drv);
+			\draw[->, thick, bookprimary!90!black] (drv) -- node[above, black] {$I_L(s)$} (n2);
+			\draw[->, thick, bookprimary!90!black] (n2.west) -| node[pos=0.85, left, black] {$-$} (sum_mag.south);
+		\end{tikzpicture}
+	\end{center}
+	\caption{Diagrama de blocos funcional da malha de controle de fluxo zero (\textit{zero-flux}).}
+	\label{fig:diagrama_blocos}
+\end{figure}
+
+% ------------------------------------------------------------
+\subsection{Atraso de Transporte do Laço Digital}
+\label{sec:atraso_digital}
+% ------------------------------------------------------------
+
+No microcontrolador ESP32-S3, o laço de controle opera com período de amostragem constante $T_s = 1/f_s$. Existem duas fontes de atraso puro de tempo entre o instante de amostragem do ADC e a efetiva atuação analógica na saída do DAC:
+\begin{listitem}
+	\item \textbf{Latência física computacional e de comunicação ($t_{\mathrm{lat}}$):} Soma do tempo de conversão do ADC SAR ($t_{\mathrm{ADC}}$), tempo de cálculo da rotina de controle em ponto flutuante ($t_{\mathrm{calc}}$) e tempo de transmissão do quadro de \SI{16}{bits} via SPI para o conversor MCP4922 até o pulso de \texttt{LDAC} ($t_{\mathrm{SPI}}$):
+	\begin{equation}
+		t_{\mathrm{lat}} = t_{\mathrm{ADC}} + t_{\mathrm{calc}} + t_{\mathrm{SPI}}.
+		\label{eq:t_lat}
+	\end{equation}
+	\item \textbf{Retentor de Ordem Zero (ZOH) do DAC:} Como o MCP4922 mantém a tensão constante durante todo o período de amostragem $T_s$, sua resposta em frequência $(1 - e^{-sT_s})/(sT_s)$ introduz, na faixa abaixo da frequência de Nyquist, um atraso de fase médio equivalente a meio período de amostragem ($0{,}5\,T_s$) \citep{yepes2010Effects,yepes2011Analysis}.\footnote{Ao aproximar um sinal contínuo por uma ``escada'' de degraus com duração $T_s$, o erro de atraso é nulo no início de cada intervalo e vale $T_s$ ao final. Em média (o centro de massa de cada degrau retangular), o sinal reconstruído fica deslocado em exatamente $0{,}5\,T_s$.}
+\end{listitem}
+Somando ambas as parcelas, obtém-se o atraso equivalente de transporte digital utilizado na síntese em tempo contínuo:
+\begin{equation}
+	T_d = 0{,}5\,T_s + t_{\mathrm{lat}} = 0{,}5\,T_s + t_{\mathrm{ADC}} + t_{\mathrm{calc}} + t_{\mathrm{SPI}}.
+	\label{eq:td}
+\end{equation}
+
+% ------------------------------------------------------------
+\subsection{Redução de Ordem e Funções de Transferência da Planta}
+\label{sec:ft_planta}
+% ------------------------------------------------------------
+
+Para evitar ambiguidades entre a análise analógica, o projeto em tempo contínuo e a validação amostrada do Capítulo~\ref{cap:controlador_digital}, distinguem-se três representações complementares da planta:
+\begin{listitem}
+	\item \textbf{Planta analógica pura $G_p(s)$:} caminho puramente contínuo entre o pino de saída $V_{\mathrm{DAC}}$ do MCP4922 e o pino de entrada $V_{\mathrm{ADC}}$ do ESP32-S3 (para $I(s) = 0$);
+	\item \textbf{Planta física com latência $G_{\mathrm{phys}}(s) = G_p(s)\,e^{-s t_{\mathrm{lat}}}$:} incorpora apenas a latência de hardware/firmware $t_{\mathrm{lat}}$, sendo usada no Capítulo~\ref{cap:controlador_digital} quando o retentor de ordem zero (ZOH) é modelado explicitamente (evitando contabilizar $0{,}5\,T_s$ em duplicidade);
+	\item \textbf{Planta equivalente contínua $G_{\mathrm{eq}}(s) = G_p(s)\,e^{-s T_d}$:} incorpora $T_d = 0{,}5\,T_s + t_{\mathrm{lat}}$ para fins de projeto analítico por emulação no domínio $s$ (Capítulos~\ref{cap:controlador_continuo} e~\ref{cap:validacao_continua}).
+\end{listitem}
+
+Como os polos analógicos secundários ($\tau_{\mathrm{DAC,eq}} = \SI{3.2}{\micro s}$, $\tau_H$, $\tau_{\mathrm{amp}}$ e $\tau_{\mathrm{adc}} = \SI{4.7}{\micro s}$) situam-se em frequências significativamente superiores à do polo dominante de entrada ($f_{c,\mathrm{in}} = \SI{4.82}{kHz}$), aplica-se a aproximação pela soma das constantes de tempo de alta frequência \citep{gray2009Analysis}, expandindo o produto de seus polinômios e retendo os termos de primeira ordem em $s$:
+\begin{equation}
+	\left(1 + s\tau_{\mathrm{DAC,eq}}\right)\left(1 + s\tau_H\right)\left(1 + s\tau_{\mathrm{amp}}\right)\left(1 + s\tau_{\mathrm{adc}}\right) \approx 1 + s\tau_2, \qquad \tau_2 = \tau_{\mathrm{DAC,eq}} + \tau_H + \tau_{\mathrm{amp}} + \tau_{\mathrm{adc}}.
+	\label{eq:aprox_1a_ordem_polos}
+\end{equation}
+Essa redução de ordem preserva exatamente a inclinação do atraso de fase em baixas frequências ($\omega \tau_i \ll 1$). Até aproximadamente \SI{5}{kHz} (faixa limitada pelo próprio filtro anti-aliasing de entrada), o erro acumulado dessa aproximação é inferior a \SI{3.5}{\degree} na fase e \SI{1}{dB} no ganho, sendo desprezível frente às tolerâncias dos componentes passivos. Acima de \SI{10}{kHz}, porém, o polo único passa a subestimar a rotação de fase real, pois $\arctan(\omega\sum\tau_i) < \sum\arctan(\omega\tau_i)$.
+
+Dentro da região de validade de \eqref{eq:aprox_1a_ordem_polos}, a função de transferência puramente analógica da planta ($I(s) = 0$) reduz-se ao modelo de segunda ordem sobreamortecido:
+\begin{equation}
+	G_p(s) = -\frac{V_{\mathrm{ADC}}(s)}{V_{\mathrm{DAC}}(s)}\bigg|_{I=0} = \frac{K_{\mathrm{total}}}{\left(1 + s\tau_{\mathrm{in}}\right)\left(1 + s\tau_2\right)},
+	\label{eq:gp_completa}
+\end{equation}
+onde o \textbf{ganho estático global} $K_{\mathrm{total}}$ (adimensional, relacionando volts no DAC a volts no ADC) é dado por
+\begin{equation}
+	K_{\mathrm{total}} = \frac{K_{\mathrm{SK}}\,N_2\,K_{\mathrm{mag}}\,S_H\,G_{\mathrm{amp}}}{R_s} = \frac{2\,N_2\left(\dfrac{\mu_0}{l_{\mathrm{eff}}}\right)S_H \cdot 40}{\SI{2000}{\ohm}} = 0{,}04\,N_2\left(\frac{\mu_0}{l_{\mathrm{eff}}}\right)S_H.
+	\label{eq:ktotal}
+\end{equation}
+
+Pelo diagrama de blocos da Figura~\ref{fig:diagrama_blocos}, define-se também a função de transferência do caminho direto entre a força magnetomotriz resultante $\mathcal{F}(s) = N_1 I(s) - N_2 I_L(s)$ e a tensão de erro $V_{\mathrm{ADC}}(s)$:
+\begin{equation}
+	G_{\mathrm{fwd}}(s) = \frac{V_{\mathrm{ADC}}(s)}{\mathcal{F}(s)} = K_{\mathrm{mag}}\,\frac{S_H}{1 + s\tau_H}\,G_{\mathrm{cond}}(s).
+	\label{eq:gfwd}
+\end{equation}
+Comparando o efeito da corrente primária $I(t)$ com o da tensão de atuação $V_{\mathrm{DAC}}(t)$ na soma de forças magnetomotrizes ($N_1 I = N_2 I_L = N_2 K_{\mathrm{SK}} V_{\mathrm{DAC}} / R_s$), obtém-se o \textbf{fator de conversão corrente-tensão equivalente} referido à saída do DAC:
+\begin{equation}
+	K_{I2V} = \frac{N_1 R_s}{K_{\mathrm{SK}} N_2} \qquad \left[\si{V/A}\right].
+	\label{eq:ki2v}
+\end{equation}
+Fisicamente, $V_{\mathrm{dist}}(t) = K_{I2V}\,I(t)$ representa a tensão contínua (ou instantânea em baixa frequência) que o DAC precisa impor para anular exatamente o fluxo criado pela corrente primária $I(t)$.
+
+Por fim, representando a planta física com latência por
+\begin{equation}
+	G_{\mathrm{phys}}(s) = G_p(s)\,e^{-s t_{\mathrm{lat}}} = \frac{K_{\mathrm{total}}\,e^{-s t_{\mathrm{lat}}}}{\left(1 + s\tau_{\mathrm{in}}\right)\left(1 + s\tau_2\right)},
+	\label{eq:gphys}
+\end{equation}
+e a ação do controlador digital em frequência por $H_{\mathrm{dig}}(s) = C(e^{sT_s})e^{-sT_d}$, o \textbf{ganho de laço aberto} $L(s)$ utilizado nos critérios de estabilidade de Bode e Nyquist no domínio contínuo é
+\begin{equation}
+	L(s) = H_{\mathrm{dig}}(s)\,G_p(s) = C\left(e^{sT_s}\right) \underbrace{\left[ \frac{K_{\mathrm{total}}\,e^{-s T_d}}{\left(1 + s\tau_{\mathrm{in}}\right)\left(1 + s\tau_2\right)} \right]}_{G_{\mathrm{eq}}(s)}.
+	\label{eq:l_aberta}
+\end{equation}
+
+Na Equação~\eqref{eq:l_aberta}, o termo $G_{\mathrm{eq}}(s) = G_p(s)e^{-sT_d}$ atua como a \textit{planta equivalente vista pelo algoritmo de controle}. Graças à inserção da bobina $L$ na malha de realimentação do amplificador de transcondutância, essa planta equivalente é governada apenas pelo polo dominante $\tau_{\mathrm{in}} = \SI{33.0}{\micro s}$ ($f_{c,\mathrm{in}} = \SI{4.82}{kHz}$), pelo polo secundário agrupado $\tau_2$ ($\approx \SI{15}{\micro s}$ a \SI{25}{\micro s}) e pelo atraso de transporte $T_d$.
+
+
+% ============================================================
+\section{Procedimento de Identificação Experimental em Bancada}
+\label{sec:identificacao_bancada}
+% ============================================================
+
+Para avaliar numericamente $L(s)$ em \eqref{eq:l_aberta}, necessitam-se os quatro parâmetros do modelo reduzido: $K_{\mathrm{total}}$, $\tau_{\mathrm{in}}$, $\tau_2$ e $T_d$. Na prática, medir individualmente o comprimento efetivo do entreferro $l_{\mathrm{eff}}$ (que depende da geometria do corte no ferrite e do espraiamento magnético) e a sensibilidade exata $S_H$ do sensor Hall é desnecessário, pois ambos aparecem agrupados em $K_{\mathrm{total}}$. Como $\tau_{\mathrm{in}} = R_{\mathrm{in}} C_{\mathrm{in}} = \SI{33.0}{\micro s}$ já é conhecido pelos valores nominais do filtro de entrada, restam três parâmetros a extrair em bancada:
+
+\begin{listenum}
+	\item \textbf{Determinação do Ganho Estático ($K_{\mathrm{total}}$):}
+	Com a corrente primária desligada ($I(t) = 0$), programa-se o ESP32-S3 em malha aberta para aplicar um degrau de tensão $\Delta V_{\mathrm{DAC}}$ na saída do MCP4922 (por exemplo, de \SI{1.65}{V} para \SI{1.75}{V}, garantindo operação linear do estágio de ganho $40\times$ sem saturação). Mede-se a variação estacionária correspondente $\Delta V_{\mathrm{ADC}}$:
+	\begin{equation*}
+		K_{\mathrm{total}} = \left| \frac{\Delta V_{\mathrm{ADC}}}{\Delta V_{\mathrm{DAC}}} \right|.
+	\end{equation*}
+
+	\item \textbf{Determinação Rápida da Constante de Tempo Secundária ($\tau_2$):}
+	Conectam-se dois canais do osciloscópio sobre a planta analógica: Canal~1 na saída do DAC ($V_{\mathrm{DAC}}$) e Canal~2 na entrada do ADC ($V_{\mathrm{ADC}}$ no \texttt{GPIO4}). Ao aplicar o degrau $\Delta V_{\mathrm{DAC}}$, registra-se o tempo $t_{63{,}2\%}$ necessário para que $V_{\mathrm{ADC}}(t)$ atinja \SI{63.2}{\percent} de sua excursão final. Para o sistema sobreamortecido de segunda ordem \eqref{eq:gp_completa}, a constante de tempo equivalente de primeira ordem aproxima-se pela soma dos polos ($t_{63{,}2\%} \approx \tau_{\mathrm{in}} + \tau_2$), permitindo estimar diretamente:
+	\begin{equation*}
+		\tau_2 \approx t_{63{,}2\%} - \tau_{\mathrm{in}}.
+	\end{equation*}
+
+	\item \textbf{Determinação do Atraso Digital ($T_d$):}
+	Coloca-se um pino digital auxiliar (\texttt{GPIO}) em nível alto no início da conversão do ADC e retorna-se a nível baixo imediatamente após o pulso de atualização \texttt{LDAC} do MCP4922. A largura desse pulso medida no osciloscópio fornece a latência física $t_{\mathrm{lat}} = t_{\mathrm{ADC}} + t_{\mathrm{calc}} + t_{\mathrm{SPI}}$, resultando em $T_d = 0{,}5\,T_s + t_{\mathrm{lat}}$.
+\end{listenum}
+
+\begin{emphbox}{ATENÇÃO}
+	A estimativa rápida $\tau_2 \approx t_{63{,}2\%} - \tau_{\mathrm{in}}$ é prática na tela do osciloscópio, mas apresenta um pequeno erro sistemático quando $\tau_{\mathrm{in}}$ e $\tau_2$ possuem ordens de grandeza próximas. Para máxima exatidão experimental — e para verificar desvios reais por tolerância de $R_{\mathrm{in}}$ e $C_{\mathrm{in}}$ —, emprega-se a identificação simultânea descrita a seguir.
+\end{emphbox}
+
+% ------------------------------------------------------------
+\subsection{Estimação Simultânea de \texorpdfstring{$\tau_{\mathrm{in}}$}{tau\_in} e \texorpdfstring{$\tau_2$}{tau\_2} via Resposta ao Degrau de Segunda Ordem}
+\label{sec:estimacao_segunda_ordem}
+% ------------------------------------------------------------
+
+No domínio de Laplace, para uma entrada em degrau $V_{\mathrm{DAC}}(s) = -\Delta V_{\mathrm{DAC}}/s$ (considerando o sinal negativo de realimentação em \eqref{eq:gp_completa}), a variação da tensão na entrada do ADC é
+\begin{equation}
+	\Delta V_{\mathrm{ADC}}(s) = \frac{K_{\mathrm{total}} \Delta V_{\mathrm{DAC}}}{s\left(1 + s\tau_{\mathrm{in}}\right)\left(1 + s\tau_2\right)}.
+	\label{eq:degrau_laplace}
+\end{equation}
+Expandindo \eqref{eq:degrau_laplace} em frações parciais para o caso fisicamente distinto ($\tau_{\mathrm{in}} \neq \tau_2$), obtém-se
+\begin{equation*}
+	\Delta V_{\mathrm{ADC}}(s) = K_{\mathrm{total}} \Delta V_{\mathrm{DAC}} \left[ \frac{1}{s} - \frac{\tau_{\mathrm{in}}}{\tau_{\mathrm{in}} - \tau_2}\left(\frac{1}{s + 1/\tau_{\mathrm{in}}}\right) + \frac{\tau_2}{\tau_{\mathrm{in}} - \tau_2}\left(\frac{1}{s + 1/\tau_2}\right) \right].
+\end{equation*}
+Aplicando a transformada inversa de Laplace para $t \ge 0$, resulta a resposta temporal exata do sistema sobreamortecido de segunda ordem:
+\begin{equation}
+	\Delta V_{\mathrm{ADC}}(t) = \Delta V_{\infty} \left[ 1 - \frac{\tau_{\mathrm{in}} e^{-t/\tau_{\mathrm{in}}} - \tau_2 e^{-t/\tau_2}}{\tau_{\mathrm{in}} - \tau_2} \right],
+	\label{eq:degrau_tempo}
+\end{equation}
+onde $\Delta V_{\infty} = K_{\mathrm{total}} \Delta V_{\mathrm{DAC}}$ é o patamar estacionário final. Definindo a resposta normalizada adimensional $y(t) \in [0, 1]$ a partir dos dados brutos de $V_{\mathrm{ADC}}(t)$ exportados pelo osciloscópio (descontado o nível inicial $V_{\mathrm{ADC}}(0)$):
+\begin{equation}
+	y(t) = \frac{V_{\mathrm{ADC}}(t) - V_{\mathrm{ADC}}(0)}{V_{\mathrm{ADC}}(\infty) - V_{\mathrm{ADC}}(0)} = 1 - \frac{\tau_{\mathrm{in}} e^{-t/\tau_{\mathrm{in}}} - \tau_2 e^{-t/\tau_2}}{\tau_{\mathrm{in}} - \tau_2}.
+	\label{eq:y_norm}
+\end{equation}
+A partir de \eqref{eq:y_norm}, a extração conjunta de $\tau_{\mathrm{in}}$ e $\tau_2$ pode ser realizada por dois métodos complementares.
+
+\subsubsection{Regressão Não Linear por Mínimos Quadrados}
+
+Exportando do osciloscópio $M$ pares amostrados $(t_k, y_k)$ durante o transitório ($k = 1, 2, \dots, M$), define-se o vetor de parâmetros $\boldsymbol{\theta} = [\tau_{\mathrm{in}}, \, \tau_2]^T$ e minimiza-se a soma dos erros quadráticos:
+\begin{equation}
+	\hat{\boldsymbol{\theta}} = \arg\min_{\tau_{\mathrm{in}}, \tau_2 > 0} \sum_{k=1}^{M} \left[ y_k - \left( 1 - \frac{\tau_{\mathrm{in}} e^{-t_k/\tau_{\mathrm{in}}} - \tau_2 e^{-t_k/\tau_2}}{\tau_{\mathrm{in}} - \tau_2} \right) \right]^2.
+	\label{eq:minimos_quadrados}
+\end{equation}
+Esse problema de otimização é resolvido pelo algoritmo de Levenberg-Marquardt \citep{marquardt1963Algorithm} (por exemplo, via \texttt{lsqcurvefit} no MATLAB/Octave), adotando como estimativa inicial $\boldsymbol{\theta}_0 = [\SI{33}{\micro s}, \, \SI{15}{\micro s}]^T$. Ao empregar centenas de amostras ao longo de toda a subida do sinal, o ajuste filtra naturalmente o ruído de quantização do osciloscópio.
+
+\subsubsection{Método Analítico dos Momentos Temporais}
+
+Para extrair $\tau_{\mathrm{in}}$ e $\tau_2$ em forma fechada, sem algoritmos iterativos, recorre-se às integrais da resposta complementar $1 - y(t)$ (momentos temporais) \citep{chen2011Identification}. Integrando \eqref{eq:y_norm} de $t = 0$ a $\infty$:
+\begin{align}
+	I_1 &= \int_{0}^{\infty} \left[1 - y(t)\right] \mathrm{d}t = \frac{\tau_{\mathrm{in}}^2 - \tau_2^2}{\tau_{\mathrm{in}} - \tau_2} = \tau_{\mathrm{in}} + \tau_2, \label{eq:momento_1} \\
+	I_2 &= \int_{0}^{\infty} t \left[1 - y(t)\right] \mathrm{d}t = \frac{\tau_{\mathrm{in}}^3 - \tau_2^3}{\tau_{\mathrm{in}} - \tau_2} = \tau_{\mathrm{in}}^2 + \tau_{\mathrm{in}}\tau_2 + \tau_2^2. \label{eq:momento_2}
+\end{align}
+Calculando numericamente $I_1$ (área acima da curva normalizada) e $I_2$ (momento de primeira ordem dessa área) pela regra dos trapézios sobre os dados medidos, obtêm-se diretamente a soma $S = \tau_{\mathrm{in}} + \tau_2 = I_1$ e o produto $P = \tau_{\mathrm{in}}\tau_2 = I_1^2 - I_2$. As duas constantes de tempo físicas são, portanto, as raízes da equação quadrática $\tau^2 - S\tau + P = 0$, ou seja,
+\begin{equation}
+	\tau_{\mathrm{in}}, \, \tau_2 = \frac{I_1 \pm \sqrt{4I_2 - 3I_1^2}}{2}.
+	\label{eq:raizes_momentos}
+\end{equation}
+
+\begin{emphbox}{Vantagem Prática do Método dos Momentos}
+	A Equação~\eqref{eq:raizes_momentos} permite identificar $\tau_{\mathrm{in}}$ e $\tau_2$ no próprio microcontrolador ou em uma planilha simples, exigindo apenas duas somas acumuladas sobre o vetor amostrado e uma raiz quadrada. Além disso, o caráter integrador de $I_1$ e $I_2$ confere imunidade intrínseca a ruídos de alta frequência presentes na aquisição.
+\end{emphbox}
+
+% ============================================================
+\section{Consolidação dos Parâmetros Nominais do Protótipo}
+\label{sec:parametros_nominais}
+% ============================================================
+
+A Tabela~\ref{tab:parametros_nominais} consolida o conjunto único de parâmetros físicos e dinâmicos do protótipo equipado com o sensor Hall Honeywell SS49E e bobina secundária de $N_2 = 2000$ espiras. Esses valores constituem a referência padronizada adotada em todos os cálculos de projeto, simulações contínuas e implementações digitais nos capítulos seguintes.
+
+\begin{table}[btp]
+	\centering
+	\small
+	\renewcommand{\arraystretch}{1.5}
+	\setlength{\tabcolsep}{8pt}
+	\caption{Parâmetros físicos e dinâmicos nominais do transdutor de corrente em malha fechada (referência mestre do projeto).}
+	\label{tab:parametros_nominais}
+	\begin{tabular}{l|p{7cm}|c|l}
+		\toprule
+		\textbf{Símbolo} & \textbf{Descrição} & \textbf{Valor Nominal} & \textbf{Origem / Equação} \\
+		\midrule
+		$N_1$ & Espiras do enrolamento primário & $1$ & Condutor passante \\
+		$N_2$ & Espiras da bobina de compensação & $2000$ & Projeto da bobina \\
+		$l_{\mathrm{eff}}$ & Comprimento efetivo do entreferro & \SI{1.8}{mm} & Núcleo ferrite + Hall \\
+		$S_H$ & Sensibilidade nominal do sensor SS49E (\SI{3.3}{V}) & \SI{9.24}{V/T} & Datasheet / Eq.~\eqref{eq:hall} \\
+		$K_{\mathrm{SK}}$ & Ganho estático do filtro Sallen-Key pós-DAC & $2$ & Eq.~\eqref{eq:k_sk} \\
+		$R_s$ & Resistor de amostragem do driver de corrente & \SI{2000}{\ohm} & Eq.~\eqref{eq:gdriver_ideal} \\
+		$G_{\mathrm{amp}}$ & Ganho do estágio de condicionamento & $40$ & Eq.~\eqref{eq:gcond} \\
+		$K_{\mathrm{total}}$ & Ganho estático global da planta ($V_{\mathrm{ADC}}/V_{\mathrm{DAC}}$) & $0{,}516$ & Eq.~\eqref{eq:ktotal} \\
+		$K_{I2V}$ & Fator de conversão corrente-tensão no DAC & \SI{0.50}{V/A} & Eq.~\eqref{eq:ki2v} \\
+		\midrule
+		$\tau_{\mathrm{in}}$ & Polo dominante do filtro anti-aliasing ($f_{c,\mathrm{in}} = \SI{4.82}{kHz}$) & \SI{33.0}{\micro s} & $R_{\mathrm{in}}C_{\mathrm{in}}$ \\
+		$\tau_{\mathrm{DAC,eq}}$ & Constante de tempo equivalente do filtro pós-DAC & \SI{3.2}{\micro s} & Eq.~\eqref{eq:tau_dac_eq} \\
+		$\tau_H$ & Constante de tempo interna do sensor SS49E & \SI{3.0}{\micro s} & Eq.~\eqref{eq:hall} \\
+		$\tau_{\mathrm{amp}}$ & Polo do amplificador de ganho $40\times$ ($\mathrm{GBW} = \SI{1}{MHz}$) & \SI{6.37}{\micro s} & $40/(2\pi\,\mathrm{GBW})$ \\
+		$\tau_{\mathrm{adc}}$ & Constante de tempo do filtro RC de entrada do ADC & \SI{4.7}{\micro s} & $R_{\mathrm{adc}}C_{\mathrm{adc}}$ \\
+		$\tau_2$ & Constante de tempo secundária agrupada & \SI{17.3}{\micro s} & Eq.~\eqref{eq:aprox_1a_ordem_polos} \\
+		\midrule
+		$f_s$ & Frequência nominal de amostragem no ESP32-S3 & \SI{14.4}{kHz} & $T_s = \SI{69.44}{\micro s}$ \\
+		$t_{\mathrm{lat}}$ & Latência física (ADC + CPU + SPI/DAC) & \SI{2.7}{\micro s} & Eq.~\eqref{eq:t_lat} \\
+		$T_d$ & Atraso equivalente de transporte ($0{,}5\,T_s + t_{\mathrm{lat}}$) & \SI{37.42}{\micro s} & Eq.~\eqref{eq:td} \\
+		\bottomrule
+	\end{tabular}
+\end{table}
+
+\begin{exemplo}{Cálculo Analítico de $K_{\mathrm{total}}$, $\tau_2$ e $K_{I2V}$ para o Protótipo}
+	Utilizando os parâmetros construtivos da Tabela~\ref{tab:parametros_nominais} ($N_1 = 1$, $N_2 = 2000$, $l_{\mathrm{eff}} = \SI{1.8}{mm}$, $S_H = \SI{9.24}{V/T}$, $R_s = \SI{2}{k\ohm}$, $K_{\mathrm{SK}} = 2$, $\mathrm{GBW} = \SI{1}{MHz}$ e $f_s = \SI{14.4}{kHz}$), determine os parâmetros da planta equivalente $G_{\mathrm{eq}}(s)$ e o fator de escala $K_{I2V}$.
+	\solucao
+	Substituindo $N_2 = 2000$, $\mu_0 = 4\pi \times 10^{-7}\;\si{H/m}$, $l_{\mathrm{eff}} = \SI{1.8e-3}{m}$ e $S_H = \SI{9.24}{V/T}$ na Equação~\eqref{eq:ktotal}:
+	\begin{equation*}
+		K_{\mathrm{total}} = 0{,}04 \times 2000 \times \left(\frac{4\pi \times 10^{-7}}{\SI{1.8e-3}{}}\right) \times 9{,}24 \approx 0{,}516.
+	\end{equation*}
+	A constante de tempo secundária agrupada \eqref{eq:aprox_1a_ordem_polos} resulta da soma dos quatro polos de alta frequência:
+	\begin{equation*}
+		\tau_2 = 3{,}2 + 3{,}0 + 6{,}37 + 4{,}7 = \SI{17.27}{\micro s} \approx \SI{17.3}{\micro s}.
+	\end{equation*}
+	Para $f_s = \SI{14.4}{kHz}$, tem-se $T_s = \SI{69.44}{\micro s}$ e $0{,}5\,T_s = \SI{34.72}{\micro s}$, de modo que \eqref{eq:td} fornece
+	\begin{equation*}
+		T_d = 34{,}72 + 2{,}7 = \SI{37.42}{\micro s}.
+	\end{equation*}
+	Por fim, o fator de conversão corrente-tensão \eqref{eq:ki2v} vale
+	\begin{equation*}
+		K_{I2V} = \frac{1 \times \SI{2000}{\ohm}}{2 \times 2000} = \SI{0.50}{V/A}.
+	\end{equation*}
+
+	\textbf{Interpretação física e de projeto:} O valor $K_{I2V} = \SI{0.50}{V/A}$ significa que cada \SI{2}{A} de corrente primária exige \SI{1}{V} de excursão na saída do DAC para anular o fluxo no entreferro; em um DAC unipolar de \SI{3.3}{V} centrado em \SI{1.65}{V}, a faixa linear teórica sem saturação estende-se até $\pm\SI{3.3}{A}$ de pico. Já o valor de $T_d = \SI{37.42}{\micro s}$ excede tanto $\tau_{\mathrm{in}}$ (\SI{33.0}{\micro s}) quanto $\tau_2$ (\SI{17.3}{\micro s}), indicando que o retentor de ordem zero (ZOH) a \SI{14.4}{kHz} será o principal limitador de fase da malha fechada — aspecto que governará diretamente a escolha da frequência de cruzamento no Capítulo~\ref{cap:controlador_continuo}.
+\end{exemplo}
+
+\printbibliography[heading=subbibliography,title={Referências}]
+\end{refsection}

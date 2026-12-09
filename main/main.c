@@ -1,7 +1,7 @@
+#include "app_calib.h"
 #include "app_control.h"
 #include "app_diagnostics.h"
 #include "app_offsets.h"
-#include "app_polarity.h"
 #include "driver/gpio.h"
 #include "esp_adc/adc_cali.h"
 #include "esp_adc/adc_cali_scheme.h"
@@ -40,8 +40,6 @@ static bool do_calibration = false;
 static float adc_cali_lut[4096];
 // Initialized once before starting DMA; read only by the control task.
 static float phase_offset_r;
-// Calibration owner and ADC ISR are both on Core 1.
-static volatile bool offset_dma_active, offset_dma_overflow;
 
 // 14.4 kHz for the single channel (phase R) gives exactly 240 samples per
 // 60 Hz cycle (1 conversion per frame).
@@ -49,19 +47,6 @@ static volatile bool offset_dma_active, offset_dma_overflow;
 #define ADC_TARGET_FRAME_FREQ_HZ ((float)APP_CONTROL_FRAME_RATE_HZ)
 #define ADC_TARGET_CONVERSION_FREQ_HZ                                          \
   ((uint32_t)(ADC_TARGET_FRAME_FREQ_HZ * ADC_CONVERSIONS_PER_FRAME))
-
-// Startup polarity check takes precedence over TEST_IS_ON and offset
-// calibration.
-#define CALIB_IS_ON 0
-#define CALIB_DAC_STEP_CODES 128U
-
-#if CALIB_IS_ON != 0 && CALIB_IS_ON != 1
-#error "CALIB_IS_ON must be either 0 or 1"
-#endif
-
-_Static_assert(CALIB_DAC_STEP_CODES > 0 &&
-                   CALIB_DAC_STEP_CODES <= DAC_MAX_CODE - DAC_NEUTRAL_CODE,
-               "Polarity step must fit above the DAC midpoint");
 
 // Se a malha de controle estiver fechada, faça TEST_IS_ON = 0
 #define TEST_IS_ON 0
@@ -196,7 +181,7 @@ static bool IRAM_ATTR adc_on_conv_done(adc_continuous_handle_t handle,
                                        const adc_continuous_evt_data_t *edata,
                                        void *user_data) {
   BaseType_t high_task_awoken = pdFALSE;
-  if (!offset_dma_active)
+  if (!app_calib_isr_on_conv_done())
     app_diagnostics_frame_generated();
   // Sempre que o hardware fecha 1 Frame de 1 leitura (fase R), ele dispara
   // automaticamente a interrupção adc_on_conv_done cravada a 14.4 kHz.
@@ -211,9 +196,7 @@ adc_on_pool_overflow(adc_continuous_handle_t handle,
   (void)handle;
   (void)edata;
   (void)user_data;
-  if (offset_dma_active)
-    offset_dma_overflow = true;
-  else
+  if (!app_calib_isr_on_pool_overflow())
     app_diagnostics_pool_overflow();
   return false;
 }
@@ -304,203 +287,6 @@ static void init_adc_continuous(void) {
   ESP_LOGI(TAG, "ADC driver initialized on Core %d", xPortGetCoreID());
 }
 
-/* External calibration LED is active-low (GPIO48 sinks current). */
-#define OFFSET_LED_ON_LEVEL 0
-#define OFFSET_LED_OFF_LEVEL 1
-
-/* Startup-only user handshake. ADC remains stopped and the owning task has
- * already written neutral to every DAC channel. Each new level must remain
- * stable for one second; bounce restarts that interval. No catch-up polling. */
-static esp_err_t wait_offset_adjustment(void) {
-  const gpio_config_t led = {
-      .pin_bit_mask = 1ULL << 48,
-      .mode = GPIO_MODE_OUTPUT,
-      .intr_type = GPIO_INTR_DISABLE,
-  };
-  esp_err_t result = gpio_config(&led);
-  if (result != ESP_OK)
-    return result;
-
-  ESP_LOGW(TAG,
-           "DAC neutral: release GPIO%d, adjust offsets, then press again; "
-           "hold each level for at least 1 s",
-           CONFIG_APP_OFFSET_CAL_GPIO);
-  const TickType_t stable_ticks = pdMS_TO_TICKS(1000);
-  const TickType_t blink_ticks = pdMS_TO_TICKS(250);
-  TickType_t changed = xTaskGetTickCount();
-  TickType_t blink = changed;
-  int previous = gpio_get_level(CONFIG_APP_OFFSET_CAL_GPIO);
-  int expected = 1;
-  int led_level = OFFSET_LED_ON_LEVEL;
-  result = gpio_set_level(GPIO_NUM_48, led_level);
-  if (result != ESP_OK)
-    return result;
-
-  while (true) {
-    vTaskDelay(pdMS_TO_TICKS(20));
-    const TickType_t now = xTaskGetTickCount();
-    const int level = gpio_get_level(CONFIG_APP_OFFSET_CAL_GPIO);
-    if (level != previous) {
-      previous = level;
-      changed = now;
-    }
-    if (level == expected && (TickType_t)(now - changed) >= stable_ticks) {
-      if (expected == 0)
-        return gpio_set_level(GPIO_NUM_48, OFFSET_LED_ON_LEVEL);
-      expected = 0;
-      changed = now;
-      ESP_LOGW(TAG,
-               "GPIO released: adjust offset; press again to capture R");
-    }
-    if ((TickType_t)(now - blink) >= blink_ticks) {
-      blink = now;
-      led_level = !led_level;
-      result = gpio_set_level(GPIO_NUM_48, led_level);
-      if (result != ESP_OK)
-        return result;
-    }
-  }
-}
-
-/* Startup calibration preserves DMA/LUT and neutral SPI writes.
- * Discarded controller actions are not calculated. Settling is split into
- * one-second acquisition blocks with ADC stopped before an Idle opportunity;
- * the final 100 ms capture is contiguous. No NVS writes with ADC running. */
-static esp_err_t calibrate_offsets_dma(void) {
-  float *raw_samples =
-      heap_caps_malloc(APP_OFFSET_SAMPLE_COUNT * sizeof(float),
-                       MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-  if (!raw_samples)
-    return ESP_ERR_NO_MEM;
-  uint16_t neutral[NUM_CHIPS * 2] = {DAC_NEUTRAL_CODE, DAC_NEUTRAL_CODE};
-  const unsigned discard_frames =
-      144000U; // 10 s at operating workload before zero capture
-  bool dac_failed = false;
-  bool adc_running = false;
-  const char *failure = "none";
-  unsigned max_pending = 0;
-  offset_dma_overflow = false;
-  offset_dma_active = true;
-  ESP_LOGW(TAG,
-           "Calibrating offset: 10 x 1 s settling blocks + 100 ms contiguous "
-           "capture; ADC/SPI active, controller bypassed; channel=R");
-  esp_err_t result = adc_continuous_start(adc_handle);
-  if (result != ESP_OK) {
-    offset_dma_active = false;
-    free(raw_samples);
-    return result;
-  }
-  adc_running = true;
-  adc_apply_target_frame_rate();
-  for (unsigned frame = 0; frame < discard_frames + APP_OFFSET_SAMPLE_COUNT;
-       ++frame) {
-    const unsigned pending = ulTaskNotifyTake(pdFALSE, pdMS_TO_TICKS(100));
-    if (pending > max_pending)
-      max_pending = pending;
-    if (pending == 0 || pending > 4 || offset_dma_overflow) {
-      failure = offset_dma_overflow ? "DMA pool overflow"
-                : pending == 0      ? "ADC frame timeout"
-                                    : "ADC backlog >4 frames";
-      result = ESP_ERR_INVALID_RESPONSE;
-      break;
-    }
-    uint8_t buffer[ADC_CONVERSIONS_PER_FRAME * SOC_ADC_DIGI_RESULT_BYTES];
-    uint32_t collected = 0;
-    while (collected < sizeof(buffer)) {
-      uint32_t got = 0;
-      result = adc_continuous_read(adc_handle, buffer + collected,
-                                   sizeof(buffer) - collected, &got, 0);
-      if (result != ESP_OK || got == 0 || got > sizeof(buffer) - collected) {
-        failure = "ADC read/partial frame";
-        result = ESP_ERR_INVALID_RESPONSE;
-        break;
-      }
-      collected += got;
-    }
-    if (result != ESP_OK)
-      break;
-    const adc_digi_output_data_t *sample =
-        (const adc_digi_output_data_t *)buffer;
-    const unsigned ch = sample->type2.channel;
-    const unsigned raw = sample->type2.data;
-    if (ch != ADC_CHAN_R) {
-      failure = "unexpected ADC channel";
-      result = ESP_ERR_INVALID_RESPONSE;
-      break;
-    }
-    if (raw == 0 || raw == 4095) {
-      failure = "ADC at rail (phase R)";
-      result = ESP_ERR_INVALID_RESPONSE;
-      break;
-    }
-    if (frame >= discard_frames) {
-      raw_samples[frame - discard_frames] = adc_cali_lut[raw];
-    }
-    // Preserve analog SPI activity, without calculating unused PR/PID actions.
-    result = mcp4922_ll_write_channels(&dac_ctx, neutral);
-    if (result != ESP_OK) {
-      dac_failed = true;
-      failure = "DAC transaction";
-      break;
-    }
-    // Only settling may be interrupted. Never pause/drop frames inside the
-    // final capture, and never sleep with acquisition accumulating a backlog.
-    if (frame + 1U < discard_frames &&
-        (frame + 1U) % APP_CONTROL_FRAME_RATE_HZ == 0) {
-      result = adc_continuous_stop(adc_handle);
-      if (result != ESP_OK) {
-        failure = "ADC settling stop";
-        break;
-      }
-      adc_running = false;
-      (void)ulTaskNotifyTake(pdTRUE, 0);
-      result = adc_continuous_flush_pool(adc_handle);
-      if (result != ESP_OK) {
-        failure = "ADC settling flush";
-        break;
-      }
-      vTaskDelay(1); // IDLE1 can execute; taskYIELD would not ensure that.
-      result = adc_continuous_start(adc_handle);
-      if (result != ESP_OK) {
-        failure = "ADC settling restart";
-        break;
-      }
-      adc_running = true;
-      adc_apply_target_frame_rate();
-    }
-  }
-  const esp_err_t stop = adc_running ? adc_continuous_stop(adc_handle) : ESP_OK;
-  offset_dma_active = false;
-  if (result == ESP_OK && stop != ESP_OK) {
-    failure = "ADC final stop";
-    result = stop;
-  }
-  (void)ulTaskNotifyTake(pdTRUE, 0);
-  if (result == ESP_OK)
-    result = adc_continuous_flush_pool(adc_handle);
-  if (result == ESP_OK && offset_dma_overflow) {
-    failure = "DMA pool overflow at capture end";
-    result = ESP_ERR_INVALID_RESPONSE;
-  }
-  if (result != ESP_OK)
-    ESP_LOGE(TAG,
-             "Offset capture rejected: %s; max_pending=%u pool_overflow=%u; "
-             "NVS unchanged",
-             failure, max_pending, (unsigned)offset_dma_overflow);
-  else
-    ESP_LOGI(TAG, "Offset capture completed; max_pending=%u; ADC stopped",
-             max_pending);
-  if (result == ESP_OK)
-    result = app_offsets_commit_calibration(raw_samples, &phase_offset_r);
-  free(raw_samples);
-  if (dac_failed)
-    ESP_LOGE(TAG, "Calibration DAC fault; context retained, reset required");
-  if (result == ESP_OK) {
-    app_control_init();
-  }
-  return result;
-}
-
 static void IRAM_ATTR control_loop_task(void *arg) {
   ESP_LOGI(TAG, "Entering DMA Control Loop on Core %d", xPortGetCoreID());
   init_adc_continuous();
@@ -520,16 +306,16 @@ static void IRAM_ATTR control_loop_task(void *arg) {
   // SPI hardware
   ESP_ERROR_CHECK(mcp4922_write_channels(&dac_ctx, val));
 
-  if (app_offsets_calibration_requested()) {
-    esp_err_t calibration = wait_offset_adjustment();
-    if (calibration == ESP_OK)
-      calibration = calibrate_offsets_dma();
-    if (calibration != ESP_OK) {
-      ESP_LOGE(TAG, "DMA calibration failed: %s; control stopped",
-               esp_err_to_name(calibration));
-      vTaskSuspend(NULL);
-    }
-    ESP_ERROR_CHECK(gpio_set_level(GPIO_NUM_48, OFFSET_LED_OFF_LEVEL));
+  const app_calib_offset_ctx_t offset_ctx = {
+      .adc_handle = adc_handle,
+      .dac_ctx = &dac_ctx,
+      .adc_cali_lut = adc_cali_lut,
+      .adc_channel = ADC_CHAN_R,
+      .apply_target_frame_rate = adc_apply_target_frame_rate,
+  };
+  if (app_calib_run_offset_if_requested(&offset_ctx, &phase_offset_r) !=
+      ESP_OK) {
+    vTaskSuspend(NULL);
   }
 
 #if TEST_IS_ON
@@ -754,10 +540,9 @@ void app_main(void) {
     adc_cali_lut[i] = mv / 1000.0f; // Armazena diretamente em Volts
   }
 
-#if CALIB_IS_ON
-  app_polarity_run(&dac_ctx, adc_cali_lut, CALIB_DAC_STEP_CODES);
-  return;
-#endif
+  if (app_calib_run_startup_mode(&dac_ctx, adc_cali_lut)) {
+    return;
+  }
 
   app_control_init();
   ESP_LOGI(TAG,

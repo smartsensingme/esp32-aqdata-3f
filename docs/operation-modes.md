@@ -4,7 +4,7 @@ Estado anterior de comissionamento preservado no commit `86a1fe0`, incluindo
 fontes, modos temporários e registros dos ensaios. Os arquivos em
 `docs/diagnostics/` são históricos, não instruções para as flags atuais.
 
-## Modos em main/main.c
+## Modos em main/app_calib.h e main/main.c
 
 - `CALIB_IS_ON=1`: prioridade máxima, preserva a verificação automática de
   polaridade da fase R/GPIO4 existente. Informa resposta positiva/negativa ou
@@ -19,12 +19,17 @@ fontes, modos temporários e registros dos ensaios. Os arquivos em
   nem `esp_fir`). O `esp_anti_windup` coordena PR+I na fase R. Apenas 1 chip
   MCP4922 (`CS1`) é utilizado.
 
-GPIO7 baixo no reset, fora do modo de polaridade, pede calibração do offset da
-fase R (`calibration_v3`). Não é outro modo de compilação. Montagem completa,
-fontes ligadas e corrente primária nula na fase R são pré-condições. Os dois
-canais do MCP4922 ficam em 2048; a calibração termina antes de iniciar o modo
-escolhido. Solte GPIO7 antes de reiniciar com corrente. Padrão sem registro
-válido: 1,65 V.
+GPIO7 baixo no reset, fora do modo de polaridade (`CALIB_IS_ON=0`), pede
+calibração do offset da fase R (`calibration_v3`) seguida de identificação
+contínua em bancada (`K_total`, `t_lat`, `T_d` com pulso em `CALIB_ID_TD_GPIO`,
+`t_63.2%`, `tau_in` e `tau_2`). Não é outro modo de compilação. Montagem
+completa, fontes ligadas e corrente primária nula na fase R são pré-condições.
+Os dois canais do MCP4922 ficam em 2048 enquanto o LED (GPIO48) pisca para
+ajuste físico do offset; após soltar e pressionar GPIO7 novamente, o offset é
+gravado na NVS e a identificação roda continuamente em baterias (imprimindo
+média e mediana no terminal) até o usuário pressionar GPIO7 novamente para
+iniciar a malha fechada. Solte GPIO7 antes do próximo reset para reutilizar o
+registro gravado. Padrão sem registro válido: 1,65 V.
 
 Foram removidos `TUNING_IS_ON`, `TUNING_DC_TEST`, `TUNING_AC_TEST`,
 `TUNING_HOLD_NEUTRAL`, `TUNING_DC_REFERENCE_A`, `ADC_QUIET_SPI`,
