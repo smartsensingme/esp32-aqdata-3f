@@ -53,13 +53,13 @@ esp_err_t adc_oneshot_config_channel(adc_oneshot_unit_handle_t adc,
                                      adc_channel_t ch,
                                      const adc_oneshot_chan_cfg_t *cfg) {
   (void)adc;
-  assert(ch == 3 && cfg->atten == 12 && cfg->bitwidth == 12);
+  assert(ch == ADC_CHANNEL_7 && cfg->atten == 12 && cfg->bitwidth == 12);
   return ESP_OK;
 }
 esp_err_t adc_oneshot_read(adc_oneshot_unit_handle_t adc, adc_channel_t ch,
                            int *raw) {
   (void)adc;
-  assert(ch == 3);
+  assert(ch == ADC_CHANNEL_7);
   ++samples;
   if (scenario == ADC_FAIL && high)
     return ESP_FAIL;

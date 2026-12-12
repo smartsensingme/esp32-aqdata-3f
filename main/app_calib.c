@@ -144,6 +144,7 @@ static esp_err_t calibrate_offsets_dma(const app_calib_offset_ctx_t *ctx,
   bool adc_running = false;
   const char *failure = "none";
   unsigned max_pending = 0;
+  unsigned rail_hits = 0;
   offset_dma_overflow = false;
   s_dma_owner = DMA_OWNER_OFFSET;
   ESP_LOGW(TAG,
@@ -194,9 +195,7 @@ static esp_err_t calibrate_offsets_dma(const app_calib_offset_ctx_t *ctx,
       break;
     }
     if (raw == 0 || raw == 4095) {
-      failure = "ADC at rail (phase R)";
-      result = ESP_ERR_INVALID_RESPONSE;
-      break;
+      ++rail_hits;
     }
     if (frame >= discard_frames) {
       raw_samples[frame - discard_frames] = ctx->adc_cali_lut[raw];
@@ -253,9 +252,16 @@ static esp_err_t calibrate_offsets_dma(const app_calib_offset_ctx_t *ctx,
              "Offset capture rejected: %s; max_pending=%u pool_overflow=%u; "
              "NVS unchanged",
              failure, max_pending, (unsigned)offset_dma_overflow);
-  else
+  else {
+    if (rail_hits > 0) {
+      ESP_LOGW(TAG,
+               "Offset capture saw %u rail samples (raw=0/4095); continuing "
+               "with trimmed mean",
+               rail_hits);
+    }
     ESP_LOGI(TAG, "Offset capture completed; max_pending=%u; ADC stopped",
              max_pending);
+  }
   if (result == ESP_OK)
     result = app_offsets_commit_calibration(raw_samples, phase_offset_r);
   free(raw_samples);
@@ -289,7 +295,7 @@ esp_err_t app_calib_run_offset_if_requested(const app_calib_offset_ctx_t *ctx,
   }
 
   // Offset is safely persisted in NVS. Now run continuous bench identification
-  // until the user presses GPIO7 again to proceed into closed-loop.
+  // until the user presses GPIO4 again to proceed into closed-loop.
   const app_identify_config_t id_cfg = {
       .adc_handle = ctx->adc_handle,
       .dac_ctx = ctx->dac_ctx,

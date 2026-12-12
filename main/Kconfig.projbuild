@@ -14,8 +14,8 @@ config APP_CONTROL_LIMIT_MV
 
 config APP_OFFSET_CAL_GPIO
     int "Active-low startup offset calibration GPIO"
-    range 7 18
-    default 7
+    range 4 18
+    default 4
     help
         Input with internal pull-up, sampled only during startup. Connect to
         ground during reset to request calibration. GPIO48 blinks while waiting

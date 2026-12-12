@@ -14,7 +14,7 @@ The ADC DMA interrupt and control owner task run on Core 1. RMS processing and d
 ## Key Features
 
 - **Continuous ADC DMA Triggering**: Releases the control task from ADC DMA frame callbacks. Sampling time and callback/task execution time are distinct.
-- **Exact 60 Hz LUT Cadence**: The ADC controller is configured for 14.4 kHz on channel R (`ADC_CHANNEL_3`, 1 conversion per frame), yielding exactly 240 samples per 60 Hz cycle. A 240-sample LUT advances by one entry per frame in demo mode.
+- **Exact 60 Hz LUT Cadence**: The ADC controller is configured for 14.4 kHz on channel R (`ADC_CHANNEL_7`, 1 conversion per frame), yielding exactly 240 samples per 60 Hz cycle. A 240-sample LUT advances by one entry per frame in demo mode.
 - **Bare-Metal SPI DAC Driver**: Uses direct SPI/GPIO register writes for a single MCP4922 chip (`CS1`) with exclusive bus ownership, bounded hardware-busy waits and error handling. Measured stage costs and limitations are recorded in the diagnostic reports.
 - **Proportional-Resonant (PR) Controller**: Reusable damped multi-resonant `esp_pr` component with a shared proportional gain, per-branch tuning, output limits and configurable anti-windup. See [API, equations and tests](components/esp_pr/README.md).
 - **Real-Time Diagnostics**: `esp_rt_diagnostics` accumulates timings, overruns, and ADC events in the control task. `esp_rt_diagnostics_reporter` moves snapshots to a Core 0 task and classifies windows that may have been affected by reporter logging.
@@ -38,8 +38,8 @@ The checked-in configuration uses `-O2`, supported FreeRTOS/SPI/ring-buffer IRAM
 
 ## Hardware Setup
 
-* **ADC Input (ADC1)**: GPIO 4 (Phase R / `ADC_CHANNEL_3`)
-* **DAC SPI (SPI2, single MCP4922)**: MOSI (GPIO 17), SCK (GPIO 18), LDAC (GPIO 21), CS1 (GPIO 15)
+* **ADC Input (ADC1)**: GPIO 8 (Phase R / `ADC_CHANNEL_7`)
+* **DAC SPI (SPI2, single MCP4922)**: MOSI (GPIO 12), SCK (GPIO 13), LDAC (GPIO 9), CS1 (GPIO 14)
 
 ## How to Build and Run
 
@@ -102,7 +102,7 @@ See [component documentation](components/esp_pr/README.md).
 
 ## Startup offset calibration
 
-The phase R ADC offset defaults to +1.65 V. An active-low GPIO7 at startup
+The phase R ADC offset defaults to +1.65 V. An active-low GPIO4 at startup
 requests calibration and NVS persistence (`calibration_v3`) before the control
 loop starts. Both MCP4922 channels start at midpoint (2048). See the
 [calibration procedure](docs/offset-calibration.md) for wiring, zero-error

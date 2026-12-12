@@ -6,6 +6,9 @@
 #define APP_IDENTIFY_MAX_STATS 64U
 #define APP_IDENTIFY_MAX_BINS 512U
 #define APP_IDENTIFY_T63_TARGET 0.63212056f
+#define APP_IDENTIFY_OUTLIER_MIN (-0.35f)
+#define APP_IDENTIFY_OUTLIER_MAX 1.35f
+#define APP_IDENTIFY_NLLS_HUBER_DELTA 0.15f
 
 bool app_identify_compute_stats(const float *values, size_t count,
                                 app_identify_stats_t *out) {
@@ -219,6 +222,129 @@ bool app_identify_analyze_step_response(const float *y_bins,
   return true;
 }
 
+static inline float second_order_step_model(float t_us, float tau_in_us,
+                                            float tau2_us) {
+  const float diff = tau_in_us - tau2_us;
+  if (fabsf(diff) <= 1e-3f) {
+    const float tau = 0.5f * (tau_in_us + tau2_us);
+    const float x = t_us / tau;
+    return 1.0f - (1.0f + x) * expf(-x);
+  }
+  return 1.0f - (tau_in_us * expf(-t_us / tau_in_us) -
+                 tau2_us * expf(-t_us / tau2_us)) /
+                    diff;
+}
+
+static float nlls_huber_cost(const float *t_pts, const float *y_pts, size_t n,
+                             float tau_in_us, float tau2_us) {
+  double cost = 0.0;
+  const float delta = APP_IDENTIFY_NLLS_HUBER_DELTA;
+  for (size_t i = 0; i < n; ++i) {
+    const float r =
+        y_pts[i] - second_order_step_model(t_pts[i], tau_in_us, tau2_us);
+    const float ar = fabsf(r);
+    if (ar <= delta) {
+      cost += 0.5 * (double)r * (double)r;
+    } else {
+      cost += (double)delta * ((double)ar - 0.5 * (double)delta);
+    }
+  }
+  return (float)cost;
+}
+
+bool app_identify_fit_nlls(const float *y_bins, const uint16_t *bin_counts,
+                           size_t num_bins, float bin_dt_us, float tau_in_us,
+                           app_identify_nlls_fit_t *out) {
+  if (y_bins == NULL || bin_counts == NULL || out == NULL || num_bins < 4 ||
+      num_bins > APP_IDENTIFY_MAX_BINS || !isfinite(bin_dt_us) ||
+      bin_dt_us <= 0.0f || !isfinite(tau_in_us) || tau_in_us <= 0.0f) {
+    return false;
+  }
+
+  memset(out, 0, sizeof(*out));
+
+  float t_pts[APP_IDENTIFY_MAX_BINS];
+  float y_pts[APP_IDENTIFY_MAX_BINS];
+  size_t n = 0;
+
+  for (size_t i = 0; i < num_bins; ++i) {
+    if (bin_counts[i] > 0 && isfinite(y_bins[i]) &&
+        y_bins[i] >= APP_IDENTIFY_OUTLIER_MIN &&
+        y_bins[i] <= APP_IDENTIFY_OUTLIER_MAX) {
+      t_pts[n] = ((float)i + 0.5f) * bin_dt_us;
+      y_pts[n] = y_bins[i];
+      ++n;
+    }
+  }
+  if (n < 4) {
+    return false;
+  }
+
+  const float tau2_min = 0.1f;
+  const float tau2_max = fmaxf(160.0f, 0.75f * (float)num_bins * bin_dt_us);
+
+  // 1D coarse grid search over tau_2 > 0 with tau_in fixed.
+  static const float kGrid[] = {
+      0.1f,  0.5f,  1.0f,  2.0f,  3.5f,  5.0f,  7.0f,  9.0f,  11.0f, 13.5f,
+      16.0f, 18.5f, 21.0f, 24.0f, 28.0f, 33.0f, 40.0f, 50.0f, 65.0f, 85.0f,
+      110.0f, 140.0f};
+  const size_t grid_n = sizeof(kGrid) / sizeof(kGrid[0]);
+
+  float best_t2 = 17.0f;
+  float best_cost = INFINITY;
+
+  for (size_t i = 0; i < grid_n; ++i) {
+    const float t2 = kGrid[i];
+    if (t2 > tau2_max) {
+      continue;
+    }
+    const float c = nlls_huber_cost(t_pts, y_pts, n, tau_in_us, t2);
+    if (c < best_cost) {
+      best_cost = c;
+      best_t2 = t2;
+    }
+  }
+
+  // 1D multi-scale refinement down to ~0.015 us resolution.
+  float step = 4.0f;
+  for (unsigned scale = 0; scale < 9U; ++scale) {
+    for (unsigned iter = 0; iter < 8U; ++iter) {
+      bool improved = false;
+      const float cur_t2 = best_t2;
+      for (int d = -1; d <= 1; d += 2) {
+        const float cand_t2 = cur_t2 + (float)d * step;
+        if (cand_t2 < tau2_min || cand_t2 > tau2_max) {
+          continue;
+        }
+        const float c = nlls_huber_cost(t_pts, y_pts, n, tau_in_us, cand_t2);
+        if (c < best_cost) {
+          best_cost = c;
+          best_t2 = cand_t2;
+          improved = true;
+        }
+      }
+      if (!improved) {
+        break;
+      }
+    }
+    step *= 0.5f;
+  }
+
+  double sq_err = 0.0;
+  for (size_t i = 0; i < n; ++i) {
+    const float r =
+        y_pts[i] - second_order_step_model(t_pts[i], tau_in_us, best_t2);
+    sq_err += (double)r * (double)r;
+  }
+
+  out->tau_in_us = tau_in_us;
+  out->tau2_us = best_t2;
+  out->rmse = (float)sqrt(sq_err / (double)n);
+  out->bins_used = n;
+  out->valid = isfinite(best_t2) && isfinite(out->rmse);
+  return out->valid;
+}
+
 #ifndef APP_IDENTIFY_HOST_TEST
 
 #include "app_control.h"
@@ -333,7 +459,8 @@ static bool id_read_hardware_t_adc_us(float *out_t_adc_us) {
 static esp_err_t id_read_one_frame(adc_continuous_handle_t adc,
                                    uint32_t expected_ch, const float *lut,
                                    float *out_v, uint32_t *out_isr_cycles,
-                                   uint32_t *out_pending) {
+                                   uint32_t *out_pending,
+                                   uint32_t *io_rail_hits) {
   const uint32_t pending = ulTaskNotifyTake(pdFALSE, pdMS_TO_TICKS(100));
   if (pending == 0 || s_pool_overflow) {
     return ESP_ERR_TIMEOUT;
@@ -360,8 +487,8 @@ static esp_err_t id_read_one_frame(adc_continuous_handle_t adc,
   }
 
   const uint32_t raw = p->type2.data & 0x0FFFU;
-  if (raw == 0 || raw == 4095) {
-    return ESP_ERR_INVALID_SIZE;
+  if ((raw == 0 || raw == 4095) && io_rail_hits != NULL) {
+    (*io_rail_hits)++;
   }
 
   *out_v = lut[raw];
@@ -377,7 +504,8 @@ static esp_err_t id_run_plateau_phase1(const app_identify_config_t *cfg,
                                        uint32_t cpu_freq_hz, float *out_mean_v,
                                        double *io_lat_sum_us,
                                        uint32_t *io_lat_cnt,
-                                       float *io_lat_max_us) {
+                                       float *io_lat_max_us,
+                                       uint32_t *io_rail_hits) {
   uint16_t out_val[2] = {dac_code, DAC_NEUTRAL_CODE};
   double v_sum = 0.0;
   const uint32_t total = settle_frames + steady_frames;
@@ -388,7 +516,7 @@ static esp_err_t id_run_plateau_phase1(const app_identify_config_t *cfg,
     uint32_t pending = 0;
     esp_err_t err = id_read_one_frame(cfg->adc_handle, cfg->adc_channel,
                                       cfg->adc_cali_lut, &adc_v, &c_isr,
-                                      &pending);
+                                      &pending, io_rail_hits);
     if (err != ESP_OK) {
       if (s_td_gpio >= 0) {
         gpio_ll_set_level(&GPIO, s_td_gpio, 0);
@@ -561,12 +689,16 @@ esp_err_t app_identify_run_until_button(const app_identify_config_t *cfg) {
     }
 
     // --- PHASE 1: K_total, t_lat, T_d at 14.4 kHz ---
+    uint32_t p1_rail_hits = 0;
+    uint32_t p2_rail_hits = 0;
+    uint32_t p2_outliers = 0;
     float v_before = 0.0f;
     double init_lat_sum = 0.0;
     uint32_t init_lat_cnt = 0;
     esp_err_t phase1_err = id_run_plateau_phase1(
         cfg, DAC_NEUTRAL_CODE, settle_frames, steady_frames, cpu_freq_hz,
-        &v_before, &init_lat_sum, &init_lat_cnt, &max_sw_lat_us);
+        &v_before, &init_lat_sum, &init_lat_cnt, &max_sw_lat_us,
+        &p1_rail_hits);
 
     for (uint32_t c = 0; c < cycles && phase1_err == ESP_OK; ++c) {
       if (exit_button_poll(&exit_btn)) {
@@ -581,14 +713,15 @@ esp_err_t app_identify_run_until_button(const app_identify_config_t *cfg) {
 
       phase1_err = id_run_plateau_phase1(
           cfg, high_val[0], settle_frames, steady_frames, cpu_freq_hz, &v_high,
-          &cyc_lat_sum, &cyc_lat_cnt, &max_sw_lat_us);
+          &cyc_lat_sum, &cyc_lat_cnt, &max_sw_lat_us, &p1_rail_hits);
       if (phase1_err != ESP_OK) {
         break;
       }
 
       phase1_err = id_run_plateau_phase1(
           cfg, DAC_NEUTRAL_CODE, settle_frames, steady_frames, cpu_freq_hz,
-          &v_after, &cyc_lat_sum, &cyc_lat_cnt, &max_sw_lat_us);
+          &v_after, &cyc_lat_sum, &cyc_lat_cnt, &max_sw_lat_us,
+          &p1_rail_hits);
       if (phase1_err != ESP_OK) {
         break;
       }
@@ -639,7 +772,8 @@ esp_err_t app_identify_run_until_button(const app_identify_config_t *cfg) {
       memset(sweep_cnt, 0, num_bins * sizeof(uint16_t));
 
       for (uint32_t o = 0; o < ets_offsets && phase2_err == ESP_OK; ++o) {
-        double low_sum = 0.0;
+        float low_tail[ID_ETS_TAIL_FRAMES];
+        size_t low_tail_n = 0;
         uint32_t c_isr_ref = 0;
         for (uint32_t f = 0; f < ets_hold_frames; ++f) {
           float adc_v = 0.0f;
@@ -647,7 +781,7 @@ esp_err_t app_identify_run_until_button(const app_identify_config_t *cfg) {
           uint32_t pending = 0;
           phase2_err = id_read_one_frame(cfg->adc_handle, cfg->adc_channel,
                                          cfg->adc_cali_lut, &adc_v, &c_isr,
-                                         &pending);
+                                         &pending, &p2_rail_hits);
           if (phase2_err != ESP_OK) {
             break;
           }
@@ -657,8 +791,9 @@ esp_err_t app_identify_run_until_button(const app_identify_config_t *cfg) {
               break;
             }
           }
-          if (f >= ets_hold_frames - ID_ETS_TAIL_FRAMES) {
-            low_sum += (double)adc_v;
+          if (f >= ets_hold_frames - ID_ETS_TAIL_FRAMES &&
+              low_tail_n < ID_ETS_TAIL_FRAMES) {
+            low_tail[low_tail_n++] = adc_v;
           }
           c_isr_ref = c_isr;
         }
@@ -666,7 +801,11 @@ esp_err_t app_identify_run_until_button(const app_identify_config_t *cfg) {
           break;
         }
 
-        const float v_low = (float)(low_sum / (double)ID_ETS_TAIL_FRAMES);
+        app_identify_stats_t low_st;
+        if (!app_identify_compute_stats(low_tail, low_tail_n, &low_st)) {
+          continue;
+        }
+        const float v_low = low_st.median;
 
         const uint32_t delay_cycles =
             (uint32_t)(((double)(o * cfg->ets_step_us) * (double)cpu_freq_hz) /
@@ -684,7 +823,8 @@ esp_err_t app_identify_run_until_button(const app_identify_config_t *cfg) {
         float cap_t[ID_ETS_CAPTURE_FRAMES];
         float cap_v[ID_ETS_CAPTURE_FRAMES];
         size_t cap_n = 0;
-        double high_sum = 0.0;
+        float high_tail[ID_ETS_TAIL_FRAMES];
+        size_t high_tail_n = 0;
 
         for (uint32_t f = 0; f < ets_hold_frames; ++f) {
           float adc_v = 0.0f;
@@ -692,7 +832,7 @@ esp_err_t app_identify_run_until_button(const app_identify_config_t *cfg) {
           uint32_t pending = 0;
           phase2_err = id_read_one_frame(cfg->adc_handle, cfg->adc_channel,
                                          cfg->adc_cali_lut, &adc_v, &c_isr,
-                                         &pending);
+                                         &pending, &p2_rail_hits);
           if (phase2_err != ESP_OK) {
             break;
           }
@@ -708,25 +848,35 @@ esp_err_t app_identify_run_until_button(const app_identify_config_t *cfg) {
             }
           }
 
-          if (f >= ets_hold_frames - ID_ETS_TAIL_FRAMES) {
-            high_sum += (double)adc_v;
+          if (f >= ets_hold_frames - ID_ETS_TAIL_FRAMES &&
+              high_tail_n < ID_ETS_TAIL_FRAMES) {
+            high_tail[high_tail_n++] = adc_v;
           }
         }
         if (phase2_err != ESP_OK) {
           break;
         }
 
-        const float v_high = (float)(high_sum / (double)ID_ETS_TAIL_FRAMES);
+        app_identify_stats_t high_st;
+        if (!app_identify_compute_stats(high_tail, high_tail_n, &high_st)) {
+          continue;
+        }
+        const float v_high = high_st.median;
         const float dv = v_high - v_low;
         if (fabsf(dv) > 0.005f) {
           for (size_t k = 0; k < cap_n; ++k) {
             const size_t bin = (size_t)(cap_t[k] / (float)cfg->ets_step_us);
             if (bin < num_bins) {
               const float y_norm = (cap_v[k] - v_low) / dv;
-              sweep_sum[bin] += y_norm;
-              sweep_cnt[bin]++;
-              ens_sum[bin] += y_norm;
-              ens_cnt[bin]++;
+              if (y_norm >= APP_IDENTIFY_OUTLIER_MIN &&
+                  y_norm <= APP_IDENTIFY_OUTLIER_MAX) {
+                sweep_sum[bin] += y_norm;
+                sweep_cnt[bin]++;
+                ens_sum[bin] += y_norm;
+                ens_cnt[bin]++;
+              } else {
+                ++p2_outliers;
+              }
             }
           }
         }
@@ -785,12 +935,23 @@ esp_err_t app_identify_run_until_button(const app_identify_config_t *cfg) {
       const bool ens_ok = app_identify_analyze_step_response(
           sweep_y, ens_cnt, num_bins, (float)cfg->ets_step_us,
           cfg->tau_in_nom_us, &ens_fit);
+      app_identify_nlls_fit_t nlls_fit;
+      const bool nlls_ok = app_identify_fit_nlls(
+          sweep_y, ens_cnt, num_bins, (float)cfg->ets_step_us,
+          cfg->tau_in_nom_us, &nlls_fit);
 
       app_identify_stats_t k_st, dv_st, lat_st, td_st;
       app_identify_stats_t t63_st, tau2f_st, tau_in_st, tau2m_st;
 
       ESP_LOGI(TAG, "================ BENCH ID BATTERY %u ================",
                battery);
+      if (p1_rail_hits > 0 || p2_rail_hits > 0 || p2_outliers > 0) {
+        ESP_LOGW(TAG,
+                 "[Battery %u] ADC rail/outlier samples: p1_rail=%lu, "
+                 "p2_rail=%lu, p2_outliers_rejected=%lu; continuing",
+                 battery, (unsigned long)p1_rail_hits,
+                 (unsigned long)p2_rail_hits, (unsigned long)p2_outliers);
+      }
       if (app_identify_compute_stats(k_samples, k_count, &k_st) &&
           app_identify_compute_stats(dv_adc_samples, k_count, &dv_st)) {
         ESP_LOGI(TAG,
@@ -845,15 +1006,48 @@ esp_err_t app_identify_run_until_button(const app_identify_config_t *cfg) {
                  (double)tau2m_st.median);
       }
 
+      if (nlls_ok) {
+        ESP_LOGI(TAG,
+                 "NLLS-1D (Meth 1): tau_in=%.2f us (fixed) | tau_2=%.2f us | "
+                 "RMSE=%.4f (bins=%u/%u)",
+                 (double)nlls_fit.tau_in_us, (double)nlls_fit.tau2_us,
+                 (double)nlls_fit.rmse, (unsigned)nlls_fit.bins_used,
+                 (unsigned)num_bins);
+      } else {
+        ESP_LOGW(TAG, "NLLS-1D (Meth 1) fit failed (insufficient valid bins)");
+      }
+
       if (ens_ok) {
         ESP_LOGI(TAG,
-                 "Moments/ensemble: t63=%.2f us | I1=%.2f us | "
+                 "Moments (Meth 2): t63=%.2f us | I1=%.2f us | "
                  "tau_in=%.2f us | tau_2=%.2f us%s",
                  (double)ens_fit.t63_us, (double)ens_fit.i1_us,
                  (double)ens_fit.tau_in_us, (double)ens_fit.tau2_us,
                  ens_fit.moments_clamped ? " (disc<0 clamped)" : "");
       } else {
-        ESP_LOGW(TAG, "ETS ensemble fit failed (check signal/step amplitude)");
+        size_t valid_bins = 0;
+        float y_first = NAN, y_last = NAN, y_min = INFINITY, y_max = -INFINITY;
+        for (size_t b = 0; b < num_bins; ++b) {
+          if (ens_cnt[b] > 0 && isfinite(sweep_y[b])) {
+            if (valid_bins == 0) {
+              y_first = sweep_y[b];
+            }
+            y_last = sweep_y[b];
+            if (sweep_y[b] < y_min) {
+              y_min = sweep_y[b];
+            }
+            if (sweep_y[b] > y_max) {
+              y_max = sweep_y[b];
+            }
+            ++valid_bins;
+          }
+        }
+        ESP_LOGW(TAG,
+                 "ETS ensemble fit failed (bins=%u/%u, y_first=%.3f, "
+                 "y_last=%.3f, y_range=[%.3f, %.3f], t63=%.2f us, I1=%.2f us)",
+                 (unsigned)valid_bins, (unsigned)num_bins, (double)y_first,
+                 (double)y_last, (double)y_min, (double)y_max,
+                 (double)ens_fit.t63_us, (double)ens_fit.i1_us);
       }
       ESP_LOGW(TAG,
                "Waiting for GPIO%d press to finish and enter closed-loop "
@@ -862,7 +1056,7 @@ esp_err_t app_identify_run_until_button(const app_identify_config_t *cfg) {
       ESP_LOGI(TAG, "=====================================================");
     }
 
-    // 500 ms pause between batteries while polling GPIO7 every 20 ms.
+    // 500 ms pause between batteries while polling exit button every 20 ms.
     for (unsigned step = 0; step < 25U; ++step) {
       vTaskDelay(pdMS_TO_TICKS(20));
       if (exit_button_poll(&exit_btn)) {

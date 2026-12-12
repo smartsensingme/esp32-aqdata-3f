@@ -33,7 +33,7 @@ static esp_err_t measure(adc_oneshot_unit_handle_t adc, const float *lut,
   for (unsigned block = 0; block < SAMPLE_BLOCKS; ++block) {
     for (unsigned i = 0; i < SAMPLES_PER_BLOCK; ++i) {
       int raw = 0;
-      esp_err_t result = adc_oneshot_read(adc, ADC_CHANNEL_3, &raw);
+      esp_err_t result = adc_oneshot_read(adc, ADC_CHANNEL_7, &raw);
       if (result != ESP_OK) {
         return result;
       }
@@ -77,7 +77,7 @@ void app_polarity_run(mcp4922_context_t *dac, const float *lut, unsigned step) {
 
   result = adc_oneshot_new_unit(&unit, &adc);
   if (result == ESP_OK) {
-    result = adc_oneshot_config_channel(adc, ADC_CHANNEL_3, &channel);
+    result = adc_oneshot_config_channel(adc, ADC_CHANNEL_7, &channel);
   }
   ESP_LOGW(TAG,
            "AUTOMATIC POLARITY TEST R: DAC %u -> %u; keep primary current "
@@ -159,10 +159,10 @@ void app_polarity_run(mcp4922_context_t *dac, const float *lut, unsigned step) {
     ESP_LOGW(TAG,
              "INCONCLUSIVE: weak/noisy response, drift or inconsistent sign");
   } else if (direction < 0) {
-    ESP_LOGI(TAG, "COMPATIBLE: DAC increases, GPIO4 decreases (negative "
+    ESP_LOGI(TAG, "COMPATIBLE: DAC increases, GPIO8 decreases (negative "
                   "feedback with current PR sign)");
   } else {
-    ESP_LOGW(TAG, "INVERTED: DAC increases, GPIO4 increases; invert coil OR "
+    ESP_LOGW(TAG, "INVERTED: DAC increases, GPIO8 increases; invert coil OR "
                   "controller sign before closing loop");
   }
   if (dac_failed) {

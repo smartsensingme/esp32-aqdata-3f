@@ -30,6 +30,14 @@ typedef struct {
   bool valid;
 } app_identify_step_fit_t;
 
+typedef struct {
+  float tau_in_us;
+  float tau2_us;
+  float rmse;
+  size_t bins_used;
+  bool valid;
+} app_identify_nlls_fit_t;
+
 /* Pure math/statistics helpers (unit-testable on host). */
 
 /**
@@ -80,6 +88,18 @@ bool app_identify_analyze_step_response(const float *y_bins,
                                         size_t num_bins, float bin_dt_us,
                                         float tau_in_nom_us,
                                         app_identify_step_fit_t *out);
+
+/**
+ * @brief Extracts tau_2 > 0 via 1D Nonlinear Least Squares (Huber loss + bin
+ *        outlier rejection) with known fixed tau_in_us from a uniformly binned
+ *        normalized step response curve.
+ *
+ * Uses only measured bins (bin_counts[i] > 0) within valid normalized bounds.
+ * Intended to run outside the real-time acquisition loop (between batteries).
+ */
+bool app_identify_fit_nlls(const float *y_bins, const uint16_t *bin_counts,
+                           size_t num_bins, float bin_dt_us, float tau_in_us,
+                           app_identify_nlls_fit_t *out);
 
 #ifndef APP_IDENTIFY_HOST_TEST
 

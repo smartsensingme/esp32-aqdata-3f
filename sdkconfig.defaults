@@ -16,7 +16,7 @@ CONFIG_RINGBUF_IN_IRAM=y
 CONFIG_COMPILER_OPTIMIZATION_PERF=y
 
 # Active-low offset calibration request at startup (internal pull-up).
-CONFIG_APP_OFFSET_CAL_GPIO=7
+CONFIG_APP_OFFSET_CAL_GPIO=4
 
 # Shared symmetric command limit for all three phases.
 CONFIG_APP_CONTROL_LIMIT_MV=6000
@@ -27,8 +27,8 @@ CONFIG_ESP_ANTI_WINDUP_IRAM=y
 # Three-phase PR+I at 14.4 kHz needs more scheduling headroom than 160 MHz.
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
-# DAC signals on right header; ADC1 GPIO4 stays on left header.
-CONFIG_MCP4922_MOSI_PIN=17
-CONFIG_MCP4922_SCK_PIN=18
-CONFIG_MCP4922_CS1_PIN=15
-CONFIG_MCP4922_LDAC_PIN=21
+# DAC signals and ADC1 GPIO8 on left header (ESP32-S3-WROOM-1 DevKitC-1).
+CONFIG_MCP4922_MOSI_PIN=12
+CONFIG_MCP4922_SCK_PIN=13
+CONFIG_MCP4922_CS1_PIN=14
+CONFIG_MCP4922_LDAC_PIN=9

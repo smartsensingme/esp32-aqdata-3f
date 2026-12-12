@@ -11,12 +11,12 @@ static unsigned commits;
 static float lut[4096], raw[APP_OFFSET_SAMPLE_COUNT];
 
 esp_err_t gpio_config(const gpio_config_t *cfg) {
-  assert(cfg->pin_bit_mask == (1ULL << 7) &&
+  assert(cfg->pin_bit_mask == (1ULL << CONFIG_APP_OFFSET_CAL_GPIO) &&
          cfg->pull_up_en == GPIO_PULLUP_ENABLE);
   return ESP_OK;
 }
 int gpio_get_level(int pin) {
-  assert(pin == 7);
+  assert(pin == CONFIG_APP_OFFSET_CAL_GPIO);
   return !low;
 }
 void vTaskDelay(unsigned ticks) { assert(ticks > 0); }
@@ -93,7 +93,14 @@ int main(void) {
   assert(app_offsets_commit_calibration(raw, &offset) ==
          ESP_ERR_INVALID_RESPONSE);
   assert(commits == 2 && offset == previous);
-  raw[0] = 0;
+  // A single rail spike is trimmed away and allowed; an all-rail capture is
+  // still rejected because the trimmed mean itself is out of range.
+  fill();
+  raw[0] = 0.0f;
+  assert(app_offsets_commit_calibration(raw, &offset) == ESP_OK &&
+         fabsf(offset - 1.5f) < 1e-4f);
+  for (unsigned i = 0; i < APP_OFFSET_SAMPLE_COUNT; ++i)
+    raw[i] = 0.0f;
   assert(app_offsets_commit_calibration(raw, &offset) ==
          ESP_ERR_INVALID_RESPONSE);
   fill();

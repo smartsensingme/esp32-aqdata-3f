@@ -119,12 +119,71 @@ static void test_equal_poles_clamping(void) {
   assert(near(fit.tau2_us, 25.0f, 1.5f));
 }
 
+static void test_nlls_fit_and_outliers(void) {
+  const float tau_in = 33.0f;
+  const float tau_2 = 18.0f;
+  const float dt = 2.0f;
+  const size_t n = 160;
+  float y[160];
+  uint16_t cnt[160];
+
+  for (size_t i = 0; i < n; ++i) {
+    const float t = ((float)i + 0.5f) * dt;
+    y[i] = 1.0f - (tau_in * expf(-t / tau_in) - tau_2 * expf(-t / tau_2)) /
+                      (tau_in - tau_2);
+    cnt[i] = 10U;
+  }
+
+  app_identify_nlls_fit_t nlls;
+  assert(app_identify_fit_nlls(y, cnt, n, dt, tau_in, &nlls));
+  assert(nlls.valid);
+  assert(nlls.bins_used == n);
+  assert(near(nlls.tau_in_us, tau_in, 1e-5f));
+  assert(near(nlls.tau2_us, tau_2, 0.05f));
+  assert(nlls.rmse < 1e-3f);
+
+  // Inject severe outliers (like PCB spikes reaching y=2.5) and missing bins.
+  y[10] = 2.50f;
+  y[40] = 2.54f;
+  y[70] = -1.20f;
+  y[110] = 2.10f;
+  cnt[15] = 0;
+  cnt[50] = 0;
+  assert(app_identify_fit_nlls(y, cnt, n, dt, tau_in, &nlls));
+  assert(nlls.valid);
+  assert(nlls.bins_used == n - 6U);
+  assert(near(nlls.tau_in_us, tau_in, 1e-5f));
+  assert(near(nlls.tau2_us, tau_2, 0.05f));
+
+  // Critically damped equal poles (tau_in == tau_2 == 25 us).
+  for (size_t i = 0; i < n; ++i) {
+    const float t = ((float)i + 0.5f) * dt;
+    y[i] = 1.0f - (1.0f + t / 25.0f) * expf(-t / 25.0f);
+    cnt[i] = 8U;
+  }
+  assert(app_identify_fit_nlls(y, cnt, n, dt, 25.0f, &nlls));
+  assert(nlls.valid);
+  assert(near(nlls.tau_in_us, 25.0f, 1e-5f));
+  assert(near(nlls.tau2_us, 25.0f, 0.05f));
+
+  // Fast secondary pole (tau_in = 33 us, tau_2 = 5 us).
+  for (size_t i = 0; i < n; ++i) {
+    const float t = ((float)i + 0.5f) * dt;
+    y[i] = 1.0f - (33.0f * expf(-t / 33.0f) - 5.0f * expf(-t / 5.0f)) / 28.0f;
+    cnt[i] = 10U;
+  }
+  assert(app_identify_fit_nlls(y, cnt, n, dt, 33.0f, &nlls));
+  assert(nlls.valid);
+  assert(near(nlls.tau2_us, 5.0f, 0.05f));
+}
+
 int main(void) {
   test_stats();
   test_k_total_and_dac_step();
   test_adc_conv_time();
   test_second_order_step_fit();
   test_equal_poles_clamping();
+  test_nlls_fit_and_outliers();
   printf("All bench identification unit tests passed!\n");
   return 0;
 }

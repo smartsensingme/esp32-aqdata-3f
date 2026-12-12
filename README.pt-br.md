@@ -14,7 +14,7 @@ A interrupção DMA do ADC e a tarefa proprietária do controle ficam no Core 1.
 ## Principais Características
 
 - **Disparo Contínuo via DMA do ADC**: Libera a tarefa de controle por callbacks de frame DMA do ADC. O instante de amostragem é distinto do instante de execução do callback e da tarefa.
-- **Cadência exata de 60 Hz por LUT**: O controlador ADC é configurado para 14,4 kHz no canal R (`ADC_CHANNEL_3`, 1 conversão por frame), produzindo exatamente 240 amostras por ciclo de 60 Hz. No modo demo, uma LUT de 240 amostras avança uma posição por frame.
+- **Cadência exata de 60 Hz por LUT**: O controlador ADC é configurado para 14,4 kHz no canal R (`ADC_CHANNEL_7`, 1 conversão por frame), produzindo exatamente 240 amostras por ciclo de 60 Hz. No modo demo, uma LUT de 240 amostras avança uma posição por frame.
 - **Driver SPI DAC em Bare-Metal**: Usa escrita direta nos registradores SPI/GPIO para um único chip MCP4922 (`CS1`), com reserva exclusiva do barramento, esperas limitadas pelo hardware e tratamento de erro. Os relatórios registram custos medidos e limitações.
 - **Controlador Proporcional-Ressonante (PR)**: Componente `esp_pr` multirressonante amortecido, com ganho proporcional comum, sintonia por ramo, saturação e anti-windup configurável. Veja [API, equações e testes](components/esp_pr/README.md).
 - **Diagnóstico de Tempo Real**: `esp_rt_diagnostics` acumula tempos, overruns e eventos na task de controle. `esp_rt_diagnostics_reporter` transfere snapshots para uma task no Core 0 e classifica janelas possivelmente afetadas pelos próprios logs.
@@ -38,8 +38,8 @@ A configuração versionada usa `-O2`, opções suportadas de IRAM para FreeRTOS
 
 ## Configuração de Hardware
 
-* **Entrada do ADC (ADC1)**: GPIO 4 (Fase R / `ADC_CHANNEL_3`)
-* **SPI do DAC (SPI2, 1 chip MCP4922)**: MOSI (GPIO 17), SCK (GPIO 18), LDAC (GPIO 21), CS1 (GPIO 15)
+* **Entrada do ADC (ADC1)**: GPIO 8 (Fase R / `ADC_CHANNEL_7`)
+* **SPI do DAC (SPI2, 1 chip MCP4922)**: MOSI (GPIO 12), SCK (GPIO 13), LDAC (GPIO 9), CS1 (GPIO 14)
 
 ## Como Compilar e Rodar
 
@@ -93,7 +93,7 @@ Este projeto está sob a licença MIT.
 
 ## Calibração de offset na partida
 
-O offset do ADC da fase R usa +1,65 V como padrão. GPIO7 baixo na partida
+O offset do ADC da fase R usa +1,65 V como padrão. GPIO4 baixo na partida
 solicita calibração e persistência em NVS (`calibration_v3`) antes de iniciar a
 malha. Ambos os canais do MCP4922 iniciam no ponto médio (2048). Veja o
 [procedimento de calibração](docs/offset-calibration.md) para ligação, condição

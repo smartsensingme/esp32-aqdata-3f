@@ -23,8 +23,8 @@ static const char *TAG = "main";
 
 #define NUM_CHIPS 1
 
-// ADC Channel (using ADC1 on ESP32-S3: GPIO4, single phase R)
-#define ADC_CHAN_R ADC_CHANNEL_3
+// ADC Channel (using ADC1 on ESP32-S3: GPIO8, single phase R)
+#define ADC_CHAN_R ADC_CHANNEL_7
 
 static mcp4922_context_t dac_ctx;
 
@@ -411,8 +411,7 @@ static void IRAM_ATTR control_loop_task(void *arg) {
     // 3. esp_pr: controlador da fase R, saturacao e anti-windup.
     // app_control_process_phase chama esp_anti_windup_update e trata falhas
     // numericas.
-    const float control_action_r =
-        app_control_process_phase(&pr_fase_r, err_r);
+    const float control_action_r = app_control_process_phase(&pr_fase_r, err_r);
 
     // 4. Map [-6 V, +6 V] to the unsigned 12-bit DAC range (phase R on ch 0).
     val[0] = app_control_voltage_to_dac(control_action_r);

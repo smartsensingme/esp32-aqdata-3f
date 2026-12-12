@@ -120,7 +120,7 @@ static bool summarize(const float samples[APP_OFFSET_SAMPLE_COUNT],
   float minimum = INFINITY, maximum = -INFINITY;
   for (unsigned i = 0; i < APP_OFFSET_SAMPLE_COUNT; ++i) {
     const float value = samples[i];
-    if (!isfinite(value) || value <= 0 || value >= 3.1f)
+    if (!isfinite(value))
       return false;
     app_signal_stats_add(&stats, value);
     minimum = fminf(minimum, value);
@@ -158,6 +158,8 @@ esp_err_t app_offsets_commit_calibration(float raw[APP_OFFSET_SAMPLE_COUNT],
   for (unsigned i = TRIM_COUNT; i < APP_OFFSET_SAMPLE_COUNT - TRIM_COUNT; ++i)
     sum += raw[i];
   record.offset = sum / (APP_OFFSET_SAMPLE_COUNT - 2 * TRIM_COUNT);
+  if (!valid_record(&record))
+    return ESP_ERR_INVALID_RESPONSE;
 
   nvs_handle_t nvs;
   esp_err_t result = nvs_open("adc_offsets", NVS_READWRITE, &nvs);
