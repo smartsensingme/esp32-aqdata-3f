@@ -34,15 +34,23 @@ void app_control_init_with_limit(float limit) {
                           limit <= CONTROL_OUTPUT_MAX_V
                       ? ESP_OK
                       : ESP_ERR_INVALID_ARG);
-  // Sintonia provisoria de comissionamento, com Tustin prewarped.
+  // Banco de 5 controladores ressonantes (h=1,2,3,5,7) com avanço de fase,
+  // discretizado por SOGI-Tustin prewarped a 14.4 kHz.
   const unsigned orders[] = {1, 2, 3, 5, 7};
   const float gains[] = {APP_CONTROL_KR60, APP_CONTROL_KR120, APP_CONTROL_KR180,
                          APP_CONTROL_KR300, APP_CONTROL_KR420};
-  const float damping[] = {5.0f, 5.0f, 5.0f, 5.0f, 5.0f};
+  const float damping[] = {
+      APP_CONTROL_PR_DAMPING_HZ, APP_CONTROL_PR_DAMPING_HZ,
+      APP_CONTROL_PR_DAMPING_HZ, APP_CONTROL_PR_DAMPING_HZ,
+      APP_CONTROL_PR_DAMPING_HZ};
+  const float phase_lead_rad[] = {
+      APP_CONTROL_PHI60_RAD, APP_CONTROL_PHI120_RAD, APP_CONTROL_PHI180_RAD,
+      APP_CONTROL_PHI300_RAD, APP_CONTROL_PHI420_RAD};
   enum { RESONATOR_COUNT = sizeof(orders) / sizeof(orders[0]) };
   esp_pr_resonator_config_t branches[RESONATOR_COUNT];
   ESP_ERROR_CHECK(esp_pr_make_harmonics(branches, RESONATOR_COUNT, 60.0f,
-                                        orders, gains, damping, NULL));
+                                        orders, gains, damping,
+                                        phase_lead_rad));
   const esp_pr_config_t config = {
       .sample_rate_hz = 14400.0f,
       .kp = APP_CONTROL_KP,

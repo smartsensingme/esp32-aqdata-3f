@@ -5,32 +5,51 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Provisional gains for single-phase R; validate against the connected plant.
-#define APP_CONTROL_KP 0.5f
-#define APP_CONTROL_KR60 14.0f
-#define APP_CONTROL_KR120 2.0f
-#define APP_CONTROL_KR180 3.0f
-#define APP_CONTROL_KR300 2.0f
-#define APP_CONTROL_KR420 1.0f
-#define APP_CONTROL_KI 10.0f
-
 // Constants for Outgoing Control Effort (Telemetry)
 #define RMS_BUFFER_SIZE 1440 // 100 ms: 6 ciclos de 60 Hz / 5 de 50 Hz
 
-// Faixa bipolar representada pelos 12 bits enviados ao DAC.
-#define CONTROL_OUTPUT_MIN_V -6.0f
-#define CONTROL_OUTPUT_MAX_V 6.0f
 #define DAC_MAX_CODE 4095U
 // Midpoint code for zero bipolar action, independent of ADC input offsets.
 #define DAC_NEUTRAL_CODE 2048U
 // Carga (Ohms) que transforma a tensão do condicionador em corrente.
 #define R_LOAD 1985.0f
 // Measured common Vref=3.36 V. Conditioner gain=2 remains the schematic
-// assumption.
+// assumption (Vac = 2*V_DAC - Vref in [-Vref, +Vref]).
 #define DAC_REFERENCE_V 3.36f
 #define CONDITIONER_REFERENCE_V 3.36f
-// Números de espiras da bonina
-#define N_COIN_TURNS 2000.0f
+// Número de espiras da bobina de compensação (N2 = 1800).
+#define N_COIN_TURNS 1800.0f
+
+// Faixa bipolar física Vac aplicada ao resistor Rs (mapeada em 0..4095).
+#define CONTROL_OUTPUT_MIN_V (-DAC_REFERENCE_V)
+#define CONTROL_OUTPUT_MAX_V (DAC_REFERENCE_V)
+
+// Fator de conversão entre a escala de identificação (V_DAC em app_identify.c)
+// e a escala de comando física Vac = 2*V_DAC - Vref (mapeada em 0..4095):
+// dVac/dV_DAC = 2 * (4096 / 4095) ~= 2.0004884.
+#define APP_CONTROL_VAC_PER_VDAC (2.0f * (4096.0f / (float)DAC_MAX_CODE))
+
+// Sintonia analítica para o protótipo real (N2=1800, K_total=0.3412 V_ADC/V_DAC,
+// tau_in=33.0 us, tau_2=22.30 us, Td=61.11 us), convertida para Vac (+/-3.36 V).
+#define APP_CONTROL_KP (0.613038f * APP_CONTROL_VAC_PER_VDAC)
+#define APP_CONTROL_KI (18576.9229f * APP_CONTROL_VAC_PER_VDAC)
+#define APP_CONTROL_KR60 (234.4930f * APP_CONTROL_VAC_PER_VDAC)
+#define APP_CONTROL_KR120 (117.2862f * APP_CONTROL_VAC_PER_VDAC)
+#define APP_CONTROL_KR180 (117.3522f * APP_CONTROL_VAC_PER_VDAC)
+#define APP_CONTROL_KR300 (73.4773f * APP_CONTROL_VAC_PER_VDAC)
+#define APP_CONTROL_KR420 (73.6754f * APP_CONTROL_VAC_PER_VDAC)
+
+// Amortecimento (wc / (2*pi) = 3.1416 / (2*pi) = 0.50 Hz) e avanço de fase (rad).
+#define APP_CONTROL_PR_DAMPING_HZ 0.50f
+#define APP_CONTROL_PHI60_RAD 0.043886f
+#define APP_CONTROL_PHI120_RAD 0.087766f
+#define APP_CONTROL_PHI180_RAD 0.131636f
+#define APP_CONTROL_PHI300_RAD 0.219327f
+#define APP_CONTROL_PHI420_RAD 0.306918f
+
+// Pesos do anti-windup coordenado (w_PR + w_I = 1.0).
+#define APP_CONTROL_AW_WEIGHT_PR 0.15f
+#define APP_CONTROL_AW_WEIGHT_I 0.85f
 
 // State exposed to main.c
 extern app_parallel_t pr_fase_r;
@@ -71,10 +90,10 @@ float app_control_process_phase(app_parallel_t *controller, float error);
  * O resultado e arredondado para o inteiro mais proximo. Entradas nao finitas
  * produzem o codigo de 0 V (2048).
  *
- * @note A faixa +/-6 V e uma escala interna de comando, nao a tensao
- *       fisica da bobina. A estimativa fisica usa as referencias e Rs.
+ * @note A faixa +/-3.36 V corresponde à tensão bipolar física Vac aplicada
+ *       sobre Rs após o condicionador (Vac = 2*VDAC - Vref).
  *
- * @param control_voltage Acao de controle desejada, em volts.
+ * @param control_voltage Acao de controle desejada, em volts (Vac).
  * @return Codigo inteiro de 12 bits no intervalo [0, DAC_MAX_CODE].
  */
 uint16_t app_control_voltage_to_dac(float control_voltage);
@@ -98,7 +117,7 @@ bool app_control_calc_rms(float *rms_r);
 
 /* Estimated primary-equivalent compensation current from the actual DAC code.
  * MCP4922 uses denominator 4096; Vac=2*VDAC-Vref, Is=Vac/Rs.
- * Assumes 2000 compensation turns / one primary turn and unity current servo.
+ * Assumes 1800 compensation turns / one primary turn and unity current servo.
  * This is NOT a direct measurement of primary current while residual error
  * exists. */
 static inline float IRAM_ATTR

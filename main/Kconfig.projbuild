@@ -1,16 +1,15 @@
 menu "Application control"
 
 config APP_CONTROL_LIMIT_MV
-    int "Controller command limit in software millivolts"
-    range 1 6000
-    default 6000
+    int "Controller command limit in Vac millivolts"
+    range 1 3360
+    default 3360
     help
-        Symmetric limit before mapping the +/-6 V software range to DAC codes.
-        6000 uses the full DAC code range 0..4095. Smaller values explicitly
-        restrict the actuator range; the application default has no reduced
-        commissioning ceiling.
-        This is a software scale, not a measurement of voltage/current at the
-        coil. PR and integral share the full range without fixed reserves.
+        Symmetric limit before mapping the +/-3.36 V physical Vac range to DAC
+        codes. 3360 uses the full DAC code range 0..4095 (Vac = 2*VDAC - Vref
+        across Rs). Smaller values explicitly restrict the actuator range; the
+        application default has no reduced commissioning ceiling.
+        PR and integral share the full range without fixed reserves.
 
 config APP_OFFSET_CAL_GPIO
     int "Active-low startup offset calibration GPIO"
@@ -30,14 +29,14 @@ config APP_OFFSET_CAL_GPIO
 config APP_PR_TRACKING_TIME_US
     int "Anti-windup tracking time (microseconds; 0 disables)"
     range 0 10000000
-    default 10000
+    default 100
     help
         Common post-sample tracking time for the summed PR+I output.
         Component-local corrections are disabled in this coordinator.
-        The initial 10 ms
-        value is provisional and must be validated with the physical plant.
-        Smaller values produce stronger state correction during saturation.
-        Zero reproduces the linear controller with output limiting only.
+        Default 100 us matches the coordinated PR+I analytical design
+        (w_PR=0.15, w_I=0.85). Smaller values produce stronger state correction
+        during saturation. Zero reproduces the linear controller with output
+        limiting only.
 
 config APP_RMS_LOG_ENABLE
     bool "Print RMS values to the console"

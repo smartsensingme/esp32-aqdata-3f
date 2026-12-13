@@ -18,8 +18,11 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 # Active-low offset calibration request at startup (internal pull-up).
 CONFIG_APP_OFFSET_CAL_GPIO=4
 
-# Shared symmetric command limit for all three phases.
-CONFIG_APP_CONTROL_LIMIT_MV=6000
+# Shared symmetric command limit in Vac millivolts (full +/-3.36 V DAC range).
+CONFIG_APP_CONTROL_LIMIT_MV=3360
+
+# Coordinated PR+I anti-windup tracking time (100 us).
+CONFIG_APP_PR_TRACKING_TIME_US=100
 
 # Keep the shared-actuator coordinator in internal instruction RAM.
 CONFIG_ESP_ANTI_WINDUP_IRAM=y

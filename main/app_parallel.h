@@ -35,7 +35,9 @@ esp_err_t app_parallel_reset(app_parallel_t *controller);
 /* One update at exactly 14.4 kHz. Uses unsaturated branch requests, clamps
  * their sum once, and distributes one common correction to dynamic states.
  * Native per-component clamped diagnostics do not define the actuator command.
- * Both dynamic groups receive half the tracking correction when present;
- * a sole dynamic group receives all. Returns failure after resetting states. */
+ * When both dynamic groups are present, tracking correction is distributed
+ * according to APP_CONTROL_AW_WEIGHT_PR (0.15) and APP_CONTROL_AW_WEIGHT_I
+ * (0.85); a sole dynamic group receives all. Returns failure after resetting
+ * states. */
 esp_err_t app_parallel_update(app_parallel_t *controller, float error,
                               float *output);

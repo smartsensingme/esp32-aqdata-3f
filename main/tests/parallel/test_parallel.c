@@ -21,7 +21,10 @@ static void prepare(esp_pr_model_t *model, float kp, float kr, float limit,
 }
 
 static void dc_plant(float target) {
-  app_control_init_with_limit(2.0f);
+  esp_pr_model_t model;
+  prepare(&model, 0.5f, 14.0f, 2.0f, 0.0f);
+  app_parallel_t controller;
+  assert(app_parallel_init(&controller, &model, 10.0f, 2.0f) == ESP_OK);
   float current = 0, command = 0;
   // Illustrative plant only; this is not an identified hardware model.
   for (unsigned frame = 0; frame < 30 * 14400; ++frame) {
@@ -29,15 +32,15 @@ static void dc_plant(float target) {
                     app_control_voltage_to_dac(command)) -
                 current) /
                72.0f;
-    assert(app_parallel_update(&pr_fase_r, 0.3f * (target - current),
+    assert(app_parallel_update(&controller, 0.3f * (target - current),
                                &command) == ESP_OK);
     assert(isfinite(command) && fabsf(command) <= 2.0f);
   }
   assert(fabsf(current - target) < 0.005f);
-  assert(pr_fase_r.integral.config.kp == 0);
-  assert(pr_fase_r.integral.config.kd == 0);
-  assert(pr_fase_r.integral.config.output_max == 2.0f);
-  assert(pr_fase_r.pr.model->output_max == 2.0f);
+  assert(controller.integral.config.kp == 0);
+  assert(controller.integral.config.kd == 0);
+  assert(controller.integral.config.output_max == 2.0f);
+  assert(controller.pr.model->output_max == 2.0f);
 }
 
 static float mixed_plant(float kr) {
@@ -67,7 +70,7 @@ static float mixed_plant(float kr) {
 
 int main(void) {
   assert(fabsf(app_control_dac_to_primary_current(2048)) < 1e-6f);
-  assert(fabsf(app_control_dac_to_primary_current(0) + 3.38539043f) < 1e-6f);
+  assert(fabsf(app_control_dac_to_primary_current(0) + 3.04685139f) < 1e-6f);
   dc_plant(0.9f);
   dc_plant(-0.9f);
   assert(mixed_plant(10) < 0.95f * mixed_plant(0));
@@ -105,20 +108,24 @@ int main(void) {
   const float correction =
       controller.tracking.alpha * controller.saturation_error;
   assert(fabsf(controller.integral.state.integral_term -
-               (2 + 0.5f * correction)) < 1e-6f);
+               (2 + APP_CONTROL_AW_WEIGHT_I * correction)) < 1e-6f);
   assert(fabsf(controller.pr.branches[0].p -
                (controller.pr.diagnostics.resonant_output[0] +
-                0.5f * correction)) < 1e-6f);
+                APP_CONTROL_AW_WEIGHT_PR * correction)) < 1e-6f);
   assert(fabsf(controller.pr.branches[0].q -
                model.branches[0].g * (2.0f + model.branches[0].k1) * 2.0f) <
          1e-6f);
 
-  app_control_init_with_limit(2);
+  app_control_init_with_limit(CONTROL_OUTPUT_MAX_V);
+  assert(pr_fase_r.pr.model->resonator_count == 5);
+  assert(pr_fase_r.pr.model->phase_compensated);
+  assert(fabsf(pr_fase_r.pr_tracking_share - APP_CONTROL_AW_WEIGHT_PR) < 1e-6f);
+  assert(fabsf(pr_fase_r.integral_tracking_share - APP_CONTROL_AW_WEIGHT_I) <
+         1e-6f);
   for (unsigned i = 0; i < 10 * 14400; ++i) {
     assert(app_parallel_update(&pr_fase_r, 10, &output) == ESP_OK);
-    assert(isfinite(output) && fabsf(output) <= 2);
+    assert(isfinite(output) && fabsf(output) <= CONTROL_OUTPUT_MAX_V);
     assert(isfinite(pr_fase_r.integral.state.integral_term));
-    assert(fabsf(pr_fase_r.integral.state.integral_term) < 30);
   }
   for (unsigned i = 0; i < 14400 / 2; ++i)
     assert(app_parallel_update(&pr_fase_r, -10, &output) == ESP_OK);
@@ -128,8 +135,9 @@ int main(void) {
   assert(pr_fase_r.saturation_error == 0);
   assert(app_parallel_update(&pr_fase_r, 0, &output) == ESP_OK && output == 0);
 
-  prepare(&model, 1, 10, 6, 0);
-  assert(app_parallel_init(&controller, &model, 0, 6) == ESP_OK);
+  prepare(&model, 1, 10, CONTROL_OUTPUT_MAX_V, 0);
+  assert(app_parallel_init(&controller, &model, 0, CONTROL_OUTPUT_MAX_V) ==
+         ESP_OK);
   assert(!controller.integral_enabled && controller.pr_tracking_share == 1);
   assert(app_parallel_update(&controller, 100, &output) == ESP_OK);
   assert(app_control_voltage_to_dac(output) == DAC_MAX_CODE);

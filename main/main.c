@@ -545,13 +545,16 @@ void app_main(void) {
 
   app_control_init();
   ESP_LOGI(TAG,
-           "Control gains: PR Kp=%.3g Kr60=%.3g Kr120=%.3g Kr180=%.3g "
-           "Kr300=%.3g Kr420=%.3g; PID Kp=0 Ki=%.3g Kd=0; "
-           "phase=R; FIR=off; normal limit=%.3f Vsoft",
+           "Control gains (Vac scale): PR Kp=%.4g Kr60=%.5g Kr120=%.5g "
+           "Kr180=%.5g Kr300=%.5g Kr420=%.5g (damp=%.2f Hz, phase_lead=on); "
+           "PID Kp=0 Ki=%.6g Kd=0; AW Tt=%d us wPR=%.2f wI=%.2f; "
+           "phase=R; FIR=off; limit=+/-%.3f Vac",
            (double)APP_CONTROL_KP, (double)APP_CONTROL_KR60,
            (double)APP_CONTROL_KR120, (double)APP_CONTROL_KR180,
            (double)APP_CONTROL_KR300, (double)APP_CONTROL_KR420,
-           (double)APP_CONTROL_KI,
+           (double)APP_CONTROL_PR_DAMPING_HZ, (double)APP_CONTROL_KI,
+           CONFIG_APP_PR_TRACKING_TIME_US, (double)APP_CONTROL_AW_WEIGHT_PR,
+           (double)APP_CONTROL_AW_WEIGHT_I,
            (double)(CONFIG_APP_CONTROL_LIMIT_MV / 1000.0f));
 #if TEST_IS_ON
   test_sine_lut_init();

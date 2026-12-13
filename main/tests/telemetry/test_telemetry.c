@@ -10,7 +10,7 @@ static atomic_bool stop;
 static void check_rms(void) {
   float r = -1.0f;
   assert(app_control_calc_rms(&r));
-  assert(fabsf(r - 3.38539043f) < 0.002f);
+  assert(fabsf(r - 3.04685139f) < 0.002f);
 }
 
 static void *producer(void *unused) {
@@ -48,7 +48,7 @@ int main(void) {
     float r;
     while (!app_control_calc_rms(&r))
       sched_yield();
-    assert(fabsf(r - 3.38539043f) < 0.002f);
+    assert(fabsf(r - 3.04685139f) < 0.002f);
   }
   atomic_store_explicit(&stop, true, memory_order_relaxed);
   assert(pthread_join(thread, NULL) == 0);

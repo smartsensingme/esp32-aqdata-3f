@@ -1,4 +1,5 @@
 #include "app_parallel.h"
+#include "app_control.h"
 #include "esp_attr.h"
 #include "sdkconfig.h"
 #include <math.h>
@@ -36,10 +37,10 @@ esp_err_t app_parallel_init(app_parallel_t *controller,
   const esp_anti_windup_participant_t participants[] = {
       {.kind = ESP_ANTI_WINDUP_PR,
        .controller.pr = &controller->pr,
-       .weight = resonant ? 1.0f : 0.0f},
+       .weight = resonant ? APP_CONTROL_AW_WEIGHT_PR : 0.0f},
       {.kind = ESP_ANTI_WINDUP_PID,
        .controller.pid = &controller->integral,
-       .weight = 1.0f},
+       .weight = APP_CONTROL_AW_WEIGHT_I},
   };
   const esp_anti_windup_config_t tracking = {
       .minimum = -limit,
