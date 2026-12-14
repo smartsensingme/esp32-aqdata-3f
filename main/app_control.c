@@ -7,6 +7,12 @@
 
 #if CONFIG_APP_RMS_LOG_ENABLE
 static const char *TAG = "app_control";
+#define LOG_COLOR_CYAN_BOLD "\033[1;36m"
+#define LOG_COLOR_YELLOW "\033[0;33m"
+#define LOG_COLOR_RED_BOLD "\033[1;31m"
+#define LOG_COLOR_WHITE_BOLD "\033[1;37m"
+#define LOG_COLOR_MAGENTA_BOLD "\033[1;35m"
+#define LOG_COLOR_RESET "\033[0m"
 #endif
 
 DRAM_ATTR app_parallel_t pr_fase_r;
@@ -161,14 +167,18 @@ bool app_control_calc_rms_report(float *out_rms_r, bool detailed) {
       code_max = code;
   }
   ESP_LOGI(TAG,
+           LOG_COLOR_CYAN_BOLD
            "Compensacao estimada R: Icomp_mean=%+.6f Icomp_rms=%.6f A; "
-           "Icomp_ac_rms=%.6f A",
+           "Icomp_ac_rms=%.6f A" LOG_COLOR_RESET,
            current.mean, rms_r, app_signal_ac_rms(&current));
   if (detailed) {
+    const bool dac_saturated = (code_min == 0 || code_max == DAC_MAX_CODE);
     ESP_LOGI(TAG,
-             "DAC R (estimado): media=%.6f RMS=%.6f V; code_min=%u code_max=%u",
-             dac.mean, app_signal_rms(&dac), (unsigned)code_min,
-             (unsigned)code_max);
+             "%sDAC R (estimado): media=%.6f RMS=%.6f V; code_min=%u "
+             "code_max=%u%s",
+             dac_saturated ? LOG_COLOR_RED_BOLD : LOG_COLOR_YELLOW, dac.mean,
+             app_signal_rms(&dac), (unsigned)code_min, (unsigned)code_max,
+             LOG_COLOR_RESET);
     if (signal_capture_valid) {
       app_signal_stats_t raw = {0};
       float raw_min = INFINITY, raw_max = -INFINITY;
@@ -177,7 +187,10 @@ bool app_control_calc_rms_report(float *out_rms_r, bool detailed) {
         raw_min = fminf(raw_min, adc_history_r[i]);
         raw_max = fmaxf(raw_max, adc_history_r[i]);
       }
-      ESP_LOGI(TAG, "ADC R: media=%.6f RMS=%.6f V; desvio_padrao=%.3f mV",
+      ESP_LOGI(TAG,
+               LOG_COLOR_WHITE_BOLD
+               "ADC R: media=%.6f RMS=%.6f V; desvio_padrao=%.3f mV"
+               LOG_COLOR_RESET,
                raw.mean, app_signal_rms(&raw),
                1000.0f * app_signal_ac_rms(&raw));
       ESP_LOGI(TAG, "R min/max: ADC=%.6f/%.6f V", raw_min, raw_max);
@@ -186,8 +199,15 @@ bool app_control_calc_rms_report(float *out_rms_r, bool detailed) {
         const float raw_h = app_signal_harmonic_rms(
             adc_history_r, RMS_BUFFER_SIZE, raw.mean, (float)harmonic_hz[h],
             14400.0f);
-        ESP_LOGI(TAG, "Harm R %uHz: ADC_rms=%.6f mV", harmonic_hz[h],
-                 1000.0f * raw_h);
+        if (harmonic_hz[h] == 60) {
+          ESP_LOGI(TAG,
+                   LOG_COLOR_MAGENTA_BOLD "Harm R %uHz: ADC_rms=%.6f mV"
+                   LOG_COLOR_RESET,
+                   harmonic_hz[h], 1000.0f * raw_h);
+        } else {
+          ESP_LOGI(TAG, "Harm R %uHz: ADC_rms=%.6f mV", harmonic_hz[h],
+                   1000.0f * raw_h);
+        }
       }
     }
   }
