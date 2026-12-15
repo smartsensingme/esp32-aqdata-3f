@@ -24,7 +24,7 @@ static const char *TAG = "main";
 #define NUM_CHIPS 1
 
 // ADC Channel (using ADC1 on ESP32-S3: GPIO8, single phase R)
-#define ADC_CHAN_R ADC_CHANNEL_7
+#define ADC_CHAN_R ADC_CHANNEL_0
 
 static mcp4922_context_t dac_ctx;
 

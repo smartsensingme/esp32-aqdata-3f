@@ -24,28 +24,30 @@
 #define CONTROL_OUTPUT_MIN_V (-DAC_REFERENCE_V)
 #define CONTROL_OUTPUT_MAX_V (DAC_REFERENCE_V)
 
-// Fator de conversão entre a escala de identificação (V_DAC em app_identify.c)
-// e a escala de comando física Vac = 2*V_DAC - Vref (mapeada em 0..4095):
+// Fator de conversao entre a escala de identificacao (V_DAC em app_identify.c)
+// e a escala de comando fisica Vac = 2*V_DAC - Vref (mapeada em 0..4095):
 // dVac/dV_DAC = 2 * (4096 / 4095) ~= 2.0004884.
 #define APP_CONTROL_VAC_PER_VDAC (2.0f * (4096.0f / (float)DAC_MAX_CODE))
 
-// Sintonia analítica para o protótipo real (N2=1800, K_total=0.3412 V_ADC/V_DAC,
-// tau_in=33.0 us, tau_2=22.30 us, Td=61.11 us), convertida para Vac (+/-3.36 V).
-#define APP_CONTROL_KP (0.613038f * APP_CONTROL_VAC_PER_VDAC)
-#define APP_CONTROL_KI (18576.9229f * APP_CONTROL_VAC_PER_VDAC)
-#define APP_CONTROL_KR60 (234.4930f * APP_CONTROL_VAC_PER_VDAC)
-#define APP_CONTROL_KR120 (117.2862f * APP_CONTROL_VAC_PER_VDAC)
-#define APP_CONTROL_KR180 (117.3522f * APP_CONTROL_VAC_PER_VDAC)
-#define APP_CONTROL_KR300 (73.4773f * APP_CONTROL_VAC_PER_VDAC)
-#define APP_CONTROL_KR420 (73.6754f * APP_CONTROL_VAC_PER_VDAC)
+// Sintonia analitica para o prototipo real (N2=1800, K_total=0.5449
+// V_ADC/V_DAC, tau_in=33.0 us, tau_2=75.31 us, Td=61.84 us), convertida para
+// Vac (+/-3.36 V).
+#define APP_CONTROL_KP (0.775592f * APP_CONTROL_VAC_PER_VDAC)
+#define APP_CONTROL_KI (10298.6648f * APP_CONTROL_VAC_PER_VDAC)
+#define APP_CONTROL_KR60 (146.8865f * APP_CONTROL_VAC_PER_VDAC)
+#define APP_CONTROL_KR120 (73.5490f * APP_CONTROL_VAC_PER_VDAC)
+#define APP_CONTROL_KR180 (73.7250f * APP_CONTROL_VAC_PER_VDAC)
+#define APP_CONTROL_KR300 (37.1436f * APP_CONTROL_VAC_PER_VDAC)
+#define APP_CONTROL_KR420 (37.5634f * APP_CONTROL_VAC_PER_VDAC)
 
-// Amortecimento (wc / (2*pi) = 3.1416 / (2*pi) = 0.50 Hz) e avanço de fase (rad).
+// Amortecimento (wc / (2*pi) = 3.1416 / (2*pi) = 0.50 Hz) e avanco de fase
+// (rad).
 #define APP_CONTROL_PR_DAMPING_HZ 0.50f
-#define APP_CONTROL_PHI60_RAD 0.043886f
-#define APP_CONTROL_PHI120_RAD 0.087766f
-#define APP_CONTROL_PHI180_RAD 0.131636f
-#define APP_CONTROL_PHI300_RAD 0.219327f
-#define APP_CONTROL_PHI420_RAD 0.306918f
+#define APP_CONTROL_PHI60_RAD 0.064137f
+#define APP_CONTROL_PHI120_RAD 0.128224f
+#define APP_CONTROL_PHI180_RAD 0.192213f
+#define APP_CONTROL_PHI300_RAD 0.319703f
+#define APP_CONTROL_PHI420_RAD 0.446240f
 
 // Pesos do anti-windup coordenado (w_PR + w_I = 1.0).
 #define APP_CONTROL_AW_WEIGHT_PR 0.15f
